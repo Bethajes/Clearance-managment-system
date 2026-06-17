@@ -1,13 +1,11 @@
 import axios from 'axios'
 
+const localApi = 'http://localhost:5000/api'
+const envApi = import.meta.env.VITE_API_URL
 const API = axios.create({
-  // This checks if the app is running on localhost. 
-  // If it is, it uses your local backend; otherwise, it uses the Render URL.
-  baseURL: window.location.hostname === 'localhost' 
-    ? 'http://localhost:5001/api' 
-    : 'https://aastu-gate-backend.onrender.com/api',
-  headers: { 
-    'Content-Type': 'application/json' 
+  baseURL: envApi || (window.location.hostname === 'localhost' ? localApi : 'https://aastu-gate-backend.onrender.com/api'),
+  headers: {
+    'Content-Type': 'application/json'
   }
 });
 

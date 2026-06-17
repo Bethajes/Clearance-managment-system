@@ -1,4 +1,5 @@
 import pool from '../lib/db.js'
+import { initiateClearanceForStudent } from '../services/clearanceVisibility.service.js'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -60,12 +61,28 @@ export const createStudent = async (req, res) => {
       [studentId, username, fullName, null, photo, department]
     )
     const student = result.rows[0]
+
+    // Req 4.5: new students are immediately visible in department clearance queues
+    let clearance = null
+    try {
+      clearance = await initiateClearanceForStudent({
+        studentId: student.id,
+        requestedById: req.user?.id,
+        source: 'STUDENT_REGISTRATION',
+        triggerVerification: true,
+      })
+    } catch (visibilityErr) {
+      console.error('CLEARANCE VISIBILITY ERROR:', visibilityErr)
+      clearance = { created: false, reason: 'VISIBILITY_INIT_FAILED', error: visibilityErr.message }
+    }
+
     return res.status(201).json({
       student: {
         ...student,
         student_id: student.id,
         full_name: student.name,
       },
+      clearance,
     })
   } catch (err) {
     if (err.code === '23505') {
@@ -155,16 +172,91 @@ export const updateStudent = async (req, res) => {
 
 export const deleteStudent = async (req, res) => {
   const { id } = req.params
+  const client = await pool.connect()
   try {
-    const result = await pool.query(
-      `DELETE FROM "Student" WHERE "id" = $1 RETURNING "id"`,
-      [id]
-    )
-    if (!result.rows[0]) return res.status(404).json({ message: 'Student not found' })
-    res.json({ message: 'Student deleted' })
+    await client.query('BEGIN')
+
+    // 1. Find the Student to get their email if they are activated
+    const studentCheckRes = await client.query('SELECT "email" FROM "Student" WHERE "id" = $1', [id])
+    if (studentCheckRes.rows.length === 0) {
+      await client.query('ROLLBACK')
+      return res.status(404).json({ message: 'Student not found' })
+    }
+    const studentEmail = studentCheckRes.rows[0].email
+
+    // 2. Find the User record associated with this Student ID or email
+    let userRes
+    if (studentEmail) {
+      userRes = await client.query(
+        'SELECT "id" FROM "User" WHERE "studentId" = $1 OR "email" = $2',
+        [id, studentEmail]
+      )
+    } else {
+      userRes = await client.query('SELECT "id" FROM "User" WHERE "studentId" = $1', [id])
+    }
+    
+    const user = userRes.rows[0]
+
+    if (user) {
+      const userId = user.id
+
+      // 3. Handle Laptop dependencies
+      const laptopRes = await client.query('SELECT "id" FROM "Laptop" WHERE "ownerId" = $1', [userId])
+      const laptopIds = laptopRes.rows.map(row => row.id)
+
+      if (laptopIds.length > 0) {
+        await client.query('DELETE FROM "laptop_update_requests" WHERE "laptopId" = ANY($1)', [laptopIds])
+        await client.query('DELETE FROM "laptop_transfer_logs" WHERE "laptopId" = ANY($1)', [laptopIds])
+        await client.query('UPDATE "GateLog" SET "laptopId" = NULL WHERE "laptopId" = ANY($1)', [laptopIds])
+        // Nullify clearance request blocks
+        await client.query('UPDATE "clearance_requests" SET "blockedByLaptopId" = NULL WHERE "blockedByLaptopId" = ANY($1)', [laptopIds])
+        await client.query('DELETE FROM "Laptop" WHERE "id" = ANY($1)', [laptopIds])
+      }
+
+      // 4. Handle other User dependencies (where user is the actor)
+      await client.query('DELETE FROM "laptop_update_requests" WHERE "studentId" = $1', [userId])
+      await client.query(
+        'DELETE FROM "laptop_transfer_logs" WHERE "fromUserId" = $1 OR "toUserId" = $1 OR "transferredById" = $1',
+        [userId]
+      )
+      
+      // Nullify references in logs/audits instead of deleting them to preserve history
+      await client.query('UPDATE "GateLog" SET "scannedById" = NULL WHERE "scannedById" = $1', [userId])
+      await client.query('UPDATE "GuestPass" SET "registeredById" = NULL WHERE "registeredById" = $1', [userId])
+      await client.query('UPDATE "clearance_approvals" SET "approverId" = NULL WHERE "approverId" = $1', [userId])
+      await client.query('UPDATE "clearance_audit_logs" SET "performedById" = NULL WHERE "performedById" = $1', [userId])
+      await client.query('UPDATE "dormitory_inspections" SET "inspectorId" = NULL WHERE "inspectorId" = $1', [userId])
+      await client.query('UPDATE "verification_audit_logs" SET "performedById" = NULL WHERE "performedById" = $1', [userId])
+      await client.query('UPDATE "Laptop" SET "verifiedById" = NULL WHERE "verifiedById" = $1', [userId])
+      await client.query('UPDATE "laptop_update_requests" SET "reviewedById" = NULL WHERE "reviewedById" = $1', [userId])
+
+      // Delete notification related data
+      await client.query('DELETE FROM "notification_deliveries" WHERE "userId" = $1', [userId])
+      await client.query('DELETE FROM "notification_channel_preferences" WHERE "userId" = $1', [userId])
+      await client.query('DELETE FROM "department_assignments" WHERE "userId" = $1', [userId])
+      
+      // Handle bulk jobs where this user was the initiator
+      await client.query('UPDATE "bulk_clearance_jobs" SET "initiatedById" = NULL WHERE "initiatedById" = $1', [userId])
+
+      // 5. Delete the User record
+      await client.query('DELETE FROM "User" WHERE "id" = $1', [userId])
+    }
+
+    // 6. Delete the Student record
+    // Manually delete notifications linked by studentId String
+    await client.query('DELETE FROM "Notification" WHERE "studentId" = $1', [id])
+    
+    // Cascades handle clearance_requests, library_records, etc.
+    await client.query(`DELETE FROM "Student" WHERE "id" = $1`, [id])
+
+    await client.query('COMMIT')
+    res.json({ message: 'Student and associated user account deleted. Email and ID are now reusable.' })
   } catch (err) {
+    await client.query('ROLLBACK')
     console.error('DELETE STUDENT ERROR:', err)
     res.status(500).json({ message: 'Server error', error: err.message })
+  } finally {
+    client.release()
   }
 }
 

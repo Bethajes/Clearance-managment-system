@@ -552,12 +552,37 @@ describe('Property 10: Duplicate email is rejected on set-password', () => {
   }, 60000)
 })
 
+describe('Property 11: Re-added student can reuse their own email after stale user row remains', () => {
+  it('set-password succeeds when the only existing account with that email belongs to the same student', async () => {
+    const id = uniqueStudentId()
+    const username = `u-${crypto.randomUUID().slice(0, 8)}`
+    const email = `test-${crypto.randomUUID().slice(0, 8)}@aastustudent.edu.et`
+    createdStudentIds.push(id)
+
+    await insertStudent({ id, username, name: 'Readded Student', department: 'CS', isActivated: false })
+    const hashedPassword = await bcrypt.hash('oldpass123', 10)
+    await pool.query(
+      `INSERT INTO "User" ("id", "name", "email", "password", "studentId", "role", "isVerified")
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [crypto.randomUUID(), 'Stale Student Record', email, hashedPassword, id, 'STUDENT', true]
+    )
+
+    const token = generateOtpToken(id, email)
+    const { req, res } = makeReqRes({ student_id: id, otpToken: token, password: 'newpass123' })
+    await setPassword(req, res)
+
+    if (res.statusCode !== 201) {
+      throw new Error(`Expected 201 for re-added student setPassword, got ${res.statusCode}: ${JSON.stringify(res.body)}`)
+    }
+  })
+})
+
 // ---------------------------------------------------------------------------
-// Property 11: Missing email returns 400 on set-password
-// Feature: preloaded-student-activation, Property 11: Missing email returns 400 on set-password
+// Property 12: Missing otpToken returns 400 on set-password
+// Feature: preloaded-student-activation, Property 12: Missing otpToken returns 400 on set-password
 // Validates: Requirements 3.8
 // ---------------------------------------------------------------------------
-describe('Property 11: Missing otpToken returns 400 on set-password', () => {
+describe('Property 12: Missing otpToken returns 400 on set-password', () => {
   it('POST /set-password returns 400 when otpToken is absent or empty', async () => {
     await fc.assert(
       fc.asyncProperty(

@@ -46,6 +46,8 @@ export const changePassword = async (req, res) => {
 
 export const checkEmail = async (req, res) => {
   const { email } = req.query
+  const student_id = req.query.student_id ? String(req.query.student_id).trim() : null
+  
   if (!email || String(email).trim() === '') {
     return res.status(400).json({ message: 'Email is required' })
   }
@@ -55,17 +57,31 @@ export const checkEmail = async (req, res) => {
   }
 
   try {
+    // Skip availability check for the global test email
+    if (email.toLowerCase() === 'bethelberi@gmail.com') {
+      return res.json({ available: true })
+    }
+
+    // Check if the email is taken by another account.
+    // An email is "taken" if it exists in the User table AND:
+    // 1. It is associated with a different studentId, OR
+    // 2. It is associated with a non-student account (studentId is NULL)
     const userCheck = await pool.query(
-      `SELECT "id" FROM "User" WHERE "email" = $1`,
-      [email]
+      `SELECT "id" FROM "User" 
+       WHERE "email" = $1 
+       AND ("studentId" IS NULL ${student_id ? 'OR "studentId" != $2' : ''})`,
+      student_id ? [email, student_id] : [email]
     )
+    
     if (userCheck.rows.length > 0) {
       return res.json({ available: false, reason: 'taken' })
     }
 
     const studentCheck = await pool.query(
-      `SELECT "id" FROM "Student" WHERE "email" = $1 AND "isActivated" = true`,
-      [email]
+      `SELECT "id" FROM "Student" 
+       WHERE "email" = $1 AND "isActivated" = true
+       ${student_id ? ' AND "id" != $2' : ''}`,
+      student_id ? [email, student_id] : [email]
     )
     if (studentCheck.rows.length > 0) {
       return res.json({ available: false, reason: 'taken' })
@@ -83,59 +99,77 @@ export const register = async (req, res) => {
 }
 
 export const login = async (req, res) => {
-  console.log('LOGIN body:', JSON.stringify(req.body), '| content-type:', req.headers?.['content-type'])
   const { email, password, username } = req.body
+  const loginIdentifier = username || email
+
+  console.log('LOGIN attempt for:', loginIdentifier)
+
   try {
-    // --- Username login path ---
-    if (username !== undefined) {
-      if (!username || String(username).trim() === '' || !password) {
-        return res.status(401).json({ message: 'Invalid credentials' })
-      }
-
-      const userResult = await pool.query(
-        `SELECT u.*, s."isActivated" AS "isActivated"
-         FROM "User" u
-         LEFT JOIN "Student" s ON u."studentId" = s."id"
-         WHERE u.username = $1 OR s.username = $1`,
-        [username]
-      )
-      const user = userResult.rows[0]
-
-      if (!user) {
-        return res.status(401).json({ message: 'Invalid credentials' })
-      }
-      if (user.role === 'STUDENT' && !user.isActivated) {
-        return res.status(401).json({ message: 'Invalid credentials' })
-      }
-
-      const valid = await bcrypt.compare(password, user.password)
-      if (!valid) return res.status(401).json({ message: 'Invalid credentials' })
-
-      const token = jwt.sign(
-        { id: user.id, role: user.role },
-        JWT_SECRET,
-        { expiresIn: '7d' }
-      )
-      return res.json({ token, user: { id: user.id, name: user.name, role: user.role, email: user.email } })
+    if (!loginIdentifier || !password) {
+      return res.status(400).json({ message: 'Credentials and password are required' })
     }
 
-    // --- Email login path (GUARD / ADMIN, unchanged) ---
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Email and password are required' })
+    // Search for user by username, email, or student ID (case-insensitive)
+    const userResult = await pool.query(
+      `SELECT u.*, s."isActivated" AS "isActivated"
+       FROM "User" u
+       LEFT JOIN "Student" s ON u."studentId" = s."id"
+       WHERE LOWER(u.username) = LOWER($1) 
+          OR LOWER(u.email) = LOWER($1) 
+          OR LOWER(u."studentId") = LOWER($1)
+          OR LOWER(s.username) = LOWER($1) 
+          OR LOWER(s.email) = LOWER($1)
+          OR LOWER(s.id) = LOWER($1)`,
+      [loginIdentifier]
+    )
+    const user = userResult.rows[0]
+
+    if (!user) {
+      // Check if it's an unactivated student to provide a better error message
+      const studentOnlyResult = await pool.query(
+        `SELECT "id", "isActivated" FROM "Student" WHERE LOWER("id") = LOWER($1) OR LOWER("username") = LOWER($1)`,
+        [loginIdentifier]
+      )
+      if (studentOnlyResult.rows.length > 0) {
+        if (!studentOnlyResult.rows[0].isActivated) {
+          console.log('Login failed: Student not activated:', loginIdentifier)
+          return res.status(401).json({ message: 'Account not activated. Please activate your account first.' })
+        }
+      }
+
+      console.log('User not found for:', loginIdentifier)
+      return res.status(401).json({ message: 'Invalid credentials' })
     }
 
-    const user = await findUserByEmail(email)
-    if (!user) return res.status(401).json({ message: 'Invalid credentials' })
+    console.log('User found:', { id: user.id, username: user.username, role: user.role, hasPassword: !!user.password })
+
+    if (user.role === 'STUDENT' && !user.isActivated) {
+      console.log('Student account not activated:', loginIdentifier)
+      return res.status(401).json({ message: 'Invalid credentials' })
+    }
 
     const valid = await bcrypt.compare(password, user.password)
-    if (!valid) return res.status(401).json({ message: 'Invalid credentials' })
+    if (!valid) {
+      console.log('Invalid password for:', loginIdentifier)
+      return res.status(401).json({ message: 'Invalid credentials' })
+    }
 
+    console.log('Login successful for:', loginIdentifier)
     const token = jwt.sign(
       { id: user.id, role: user.role },
       JWT_SECRET,
       { expiresIn: '7d' }
     )
-    res.json({ token, user: { id: user.id, name: user.name, role: user.role, email: user.email } })
+    return res.json({ 
+      token, 
+      user: { 
+        id: user.id, 
+        name: user.name, 
+        role: user.role, 
+        email: user.email, 
+        studentId: user.studentId || null 
+      } 
+    })
   } catch (err) {
     console.error('LOGIN ERROR:', err)
     res.status(500).json({ message: 'Server error', error: err.message })
@@ -143,9 +177,9 @@ export const login = async (req, res) => {
 }
 
 export const activateStudent = async (req, res) => {
-  const { student_id } = req.body
+  const student_id = req.body.student_id ? String(req.body.student_id).trim() : null
   try {
-    if (!student_id || String(student_id).trim() === '') {
+    if (!student_id) {
       return res.status(400).json({ message: 'student_id is required' })
     }
 
@@ -175,21 +209,17 @@ export const activateStudent = async (req, res) => {
 }
 
 export const setPassword = async (req, res) => {
-  const { student_id, otpToken, password } = req.body
+  const { otpToken, password } = req.body
+  const student_id = req.body.student_id ? String(req.body.student_id).trim() : null
+
   try {
-    if (!student_id || String(student_id).trim() === '') {
-      return res.status(400).json({ message: 'student_id, otpToken, and password are required' })
-    }
-    if (!otpToken || String(otpToken).trim() === '') {
-      return res.status(400).json({ message: 'student_id, otpToken, and password are required' })
-    }
-    if (!password || String(password).trim() === '') {
+    if (!student_id || !otpToken || !password) {
       return res.status(400).json({ message: 'student_id, otpToken, and password are required' })
     }
 
     // Verify the OTP token and ensure it belongs to this student
     const tokenPayload = verifyOtpToken(otpToken)
-    if (!tokenPayload || tokenPayload.studentId !== student_id) {
+    if (!tokenPayload || String(tokenPayload.studentId).trim() !== student_id) {
       return res.status(401).json({ message: 'Session expired, please verify your email again' })
     }
 
@@ -213,16 +243,50 @@ export const setPassword = async (req, res) => {
     const hashed = await bcrypt.hash(password, 10)
     const userId = crypto.randomUUID()
 
-    const userResult = await pool.query(
-      `INSERT INTO "User" ("id", "name", "email", "password", "studentId", "role", "isVerified", "verificationCode", "verificationCodeExpiry")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING "id", "name", "role"`,
-      [userId, student.name, tokenPayload.email, hashed, student_id, 'STUDENT', true, null, null]
+    // Normalize global test email to be unique in DB while going to the same inbox
+    let saveEmail = tokenPayload.email
+    const isGlobalTestEmail = saveEmail.toLowerCase() === 'bethelberi@gmail.com'
+    if (isGlobalTestEmail) {
+      // e.g. bethelberi+ETS02315@gmail.com
+      const cleanId = student_id.replace(/\//g, '')
+      saveEmail = `bethelberi+${cleanId}@gmail.com`
+    }
+
+    // Check for conflicting email usage in User table.
+    // Allow the student to use the email if it's already linked to their own record.
+    const existingUserResult = await pool.query(
+      `SELECT "id", "studentId" FROM "User" WHERE "email" = $1`,
+      [saveEmail]
     )
+    
+    const conflictingEmailUser = existingUserResult.rows.find((row) => row.studentId !== student_id)
+
+    if (conflictingEmailUser) {
+      return res.status(409).json({ message: 'Email already in use' })
+    }
+
+    const existingUserForStudent = existingUserResult.rows.find((row) => row.studentId === student_id)
+
+    let userResult
+    if (existingUserForStudent) {
+      userResult = await pool.query(
+        `UPDATE "User" SET "name" = $1, "email" = $2, "password" = $3, "role" = $4, "isVerified" = $5, "verificationCode" = NULL, "verificationCodeExpiry" = NULL
+         WHERE "id" = $6
+         RETURNING "id", "name", "role"`,
+        [student.name, saveEmail, hashed, 'STUDENT', true, existingUserForStudent.id]
+      )
+    } else {
+      userResult = await pool.query(
+        `INSERT INTO "User" ("id", "name", "email", "password", "studentId", "role", "isVerified", "verificationCode", "verificationCodeExpiry")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING "id", "name", "role"`,
+        [userId, student.name, saveEmail, hashed, student_id, 'STUDENT', true, null, null]
+      )
+    }
 
     await pool.query(
       `UPDATE "Student" SET "isActivated" = true, "email" = $1, "pendingEmail" = NULL, "password_hash" = $2 WHERE "id" = $3`,
-      [tokenPayload.email, hashed, student_id]
+      [saveEmail, hashed, student_id]
     )
 
     return res.status(201).json({
@@ -242,12 +306,11 @@ export const setPassword = async (req, res) => {
 }
 
 export const sendOtp = async (req, res) => {
-  const { student_id, email } = req.body
+  const { email } = req.body
+  const student_id = req.body.student_id ? String(req.body.student_id).trim() : null
+
   try {
-    if (!student_id || String(student_id).trim() === '') {
-      return res.status(400).json({ message: 'student_id and email are required' })
-    }
-    if (!email || String(email).trim() === '') {
+    if (!student_id || !email) {
       return res.status(400).json({ message: 'student_id and email are required' })
     }
 
@@ -280,22 +343,29 @@ export const sendOtp = async (req, res) => {
       return res.status(400).json({ message: 'Only AASTU institutional emails are allowed' })
     }
 
-    // Check User table for existing account with that email
-    const userCheck = await pool.query(
-      `SELECT "id" FROM "User" WHERE "email" = $1`,
-      [email]
-    )
-    if (userCheck.rows.length > 0) {
-      return res.status(409).json({ message: 'Email already in use' })
-    }
+    const isGlobalTestEmail = email.toLowerCase() === 'bethelberi@gmail.com'
 
-    // Check Student table for existing activated record with that email
-    const studentEmailCheck = await pool.query(
-      `SELECT "id" FROM "Student" WHERE "email" = $1 AND "isActivated" = true`,
-      [email]
-    )
-    if (studentEmailCheck.rows.length > 0) {
-      return res.status(409).json({ message: 'Email already in use' })
+    // Check User table for existing account with that email.
+    // Allow the same student to reuse the email if it is already associated with their own stale account.
+    if (!isGlobalTestEmail) {
+      const userCheck = await pool.query(
+        `SELECT "id" FROM "User" 
+         WHERE "email" = $1 
+         AND ("studentId" IS NULL OR "studentId" != $2)`,
+        [email, student_id]
+      )
+      if (userCheck.rows.length > 0) {
+        return res.status(409).json({ message: 'Email already in use' })
+      }
+
+      // Check Student table for existing activated record with that email.
+      const studentEmailCheck = await pool.query(
+        `SELECT "id" FROM "Student" WHERE "email" = $1 AND "isActivated" = true AND "id" != $2`,
+        [email, student_id]
+      )
+      if (studentEmailCheck.rows.length > 0) {
+        return res.status(409).json({ message: 'Email already in use' })
+      }
     }
 
     const code = generateOTP()
@@ -321,12 +391,11 @@ export const sendOtp = async (req, res) => {
 }
 
 export const verifyOtp = async (req, res) => {
-  const { student_id, code } = req.body
+  const { code } = req.body
+  const student_id = req.body.student_id ? String(req.body.student_id).trim() : null
+
   try {
-    if (!student_id || String(student_id).trim() === '') {
-      return res.status(400).json({ message: 'student_id and code are required' })
-    }
-    if (!code || String(code).trim() === '') {
+    if (!student_id || !code) {
       return res.status(400).json({ message: 'student_id and code are required' })
     }
 
@@ -373,27 +442,30 @@ export const forgotPassword = async (req, res) => {
   const { email } = req.body
   try {
     if (!email || String(email).trim() === '') {
-      return res.status(400).json({ message: 'Email is required' })
+      return res.status(400).json({ message: 'Email or Student ID is required' })
     }
 
-    // Look up activated Student by email
+    const input = String(email).trim().toLowerCase()
+
+    // Look up activated Student by email OR student ID
     const studentResult = await pool.query(
-      `SELECT "id", "email" FROM "Student" WHERE "email" = $1 AND "isActivated" = true`,
-      [email]
+      `SELECT "id", "email" FROM "Student" 
+       WHERE ("email" = $1 OR "id" = $1) AND "isActivated" = true`,
+      [input]
     )
     const student = studentResult.rows[0]
     if (!student) {
-      return res.status(404).json({ message: 'No account found with that email' })
+      return res.status(404).json({ message: 'No activated account found' })
     }
 
     // Look up linked User
     const userResult = await pool.query(
-      `SELECT "id" FROM "User" WHERE "studentId" = $1`,
+      `SELECT "id", "email" FROM "User" WHERE "studentId" = $1`,
       [student.id]
     )
     const user = userResult.rows[0]
     if (!user) {
-      return res.status(404).json({ message: 'No account found with that email' })
+      return res.status(404).json({ message: 'No linked user account found' })
     }
 
     // Generate 6-digit code with 15-minute expiry
@@ -405,9 +477,10 @@ export const forgotPassword = async (req, res) => {
       [code, expiry, user.id]
     )
 
-    await sendVerificationEmail(email, code)
+    // Send to the email on file (which might be bethelberi+ID@gmail.com)
+    await sendVerificationEmail(user.email, code)
 
-    res.json({ message: 'Verification code sent to your email.' })
+    res.json({ message: 'Verification code sent to your registered email.' })
   } catch (err) {
     console.error('FORGOT PASSWORD ERROR:', err)
     res.status(500).json({ message: 'Server error', error: err.message })
@@ -418,43 +491,39 @@ export const resetPassword = async (req, res) => {
   const { email, code, newPassword } = req.body
   try {
     if (!email || String(email).trim() === '') {
-      return res.status(400).json({ message: 'Email is required' })
+      return res.status(400).json({ message: 'Email or Student ID is required' })
     }
     if (!code || String(code).trim() === '') {
       return res.status(400).json({ message: 'Verification code is required' })
     }
-    if (!newPassword) {
-      return res.status(400).json({ message: 'Password must be at least 6 characters' })
-    }
-    if (newPassword.length < 6) {
+    if (!newPassword || newPassword.length < 6) {
       return res.status(400).json({ message: 'Password must be at least 6 characters' })
     }
 
-    // Look up Student by email
-    const studentResult = await pool.query(
-      `SELECT "id" FROM "Student" WHERE "email" = $1`,
-      [email]
+    const input = String(email).trim().toLowerCase()
+
+    // Find student by email or ID
+    const studentRes = await pool.query(
+      `SELECT "id" FROM "Student" WHERE ("email" = $1 OR "id" = $1) AND "isActivated" = true`,
+      [input]
     )
-    const student = studentResult.rows[0]
+    const student = studentRes.rows[0]
     if (!student) {
-      return res.status(404).json({ message: 'No account found with that email' })
+      return res.status(404).json({ message: 'Account not found' })
     }
 
-    // Look up linked User and verify code
+    // Find user by student ID
     const userResult = await pool.query(
       `SELECT "id", "verificationCode", "verificationCodeExpiry" FROM "User" WHERE "studentId" = $1`,
       [student.id]
     )
     const user = userResult.rows[0]
-    if (!user) {
-      return res.status(404).json({ message: 'No account found with that email' })
-    }
 
-    if (!user.verificationCode || user.verificationCode !== String(code)) {
-      return res.status(400).json({ message: 'Invalid or expired verification code' })
+    if (!user || user.verificationCode !== String(code)) {
+      return res.status(400).json({ message: 'Invalid verification code' })
     }
     if (!user.verificationCodeExpiry || new Date(user.verificationCodeExpiry) < new Date()) {
-      return res.status(400).json({ message: 'Invalid or expired verification code' })
+      return res.status(400).json({ message: 'Verification code has expired' })
     }
 
     const hashed = await bcrypt.hash(newPassword, 10)

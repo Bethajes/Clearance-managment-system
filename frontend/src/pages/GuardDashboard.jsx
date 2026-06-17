@@ -15,8 +15,6 @@ import {
   guestExit,
 } from '../api/gate'
 
-const BASE_URL = 'http://localhost:5001'
-
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function statusStyle(status) {

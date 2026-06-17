@@ -1,9 +1,48 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import API from '../api/axios'
+import { buildPhotoUrl } from '../utils/photoUrl'
+import { useAuth } from '../context/AuthContext'
+import { useSocket } from '../context/SocketContext'
 import AASTUHeader from '../components/AASTUHeader'
 import AASTUFooter from '../components/AASTUFooter'
 
-const BASE_URL = 'http://localhost:5001'
+// ── Clearance helpers ─────────────────────────────────────────────────────────
+
+const DEPT_ICONS = {
+  REGISTRAR: '🎓', LIBRARY: '📚', FINANCE: '💰',
+  DORMITORY: '🏠', STUDENT_AFFAIRS: '🏛️', LAPTOP_SECURITY: '💻',
+}
+
+function clearanceStatusStyle(status) {
+  switch (status) {
+    case 'CLEARED':           return { backgroundColor: '#e6ffed', color: '#2e7d32' }
+    case 'PARTIALLY_CLEARED': return { backgroundColor: '#e8f0fe', color: '#0033A0' }
+    case 'REJECTED':          return { backgroundColor: '#fff0f0', color: '#c62828' }
+    case 'BLOCKED':           return { backgroundColor: '#fff3e0', color: '#e65100' }
+    default:                  return { backgroundColor: '#fff8e1', color: '#e65100' }
+  }
+}
+
+function clearanceStatusLabel(status) {
+  switch (status) {
+    case 'CLEARED':           return '✅ Cleared'
+    case 'PARTIALLY_CLEARED': return '🔄 In Progress'
+    case 'REJECTED':          return '❌ Rejected'
+    case 'BLOCKED':           return '🚫 Blocked'
+    case 'PENDING':           return '⏳ Pending'
+    default:                  return status
+  }
+}
+
+function approvalDotStyle(status) {
+  switch (status) {
+    case 'APPROVED': return { backgroundColor: '#4caf50' }
+    case 'HOLD':     return { backgroundColor: '#ff9800' }
+    case 'REJECTED': return { backgroundColor: '#f44336' }
+    case 'SKIPPED':  return { backgroundColor: '#9e9e9e' }
+    default:         return { backgroundColor: '#ffc107' }
+  }
+}
 
 function verificationBadgeStyle(status) {
   switch (status) {
@@ -22,6 +61,8 @@ function verificationBadgeLabel(status) {
 }
 
 export default function StudentDashboard() {
+  const { user } = useAuth()
+  const { socket } = useSocket()
   const [laptops, setLaptops] = useState([])
   const [form, setForm] = useState({ serialNumber: '', brand: '', model: '', photo: null })
   const [error, setError] = useState('')
@@ -38,6 +79,14 @@ export default function StudentDashboard() {
   const [editError, setEditError] = useState('')
   const [editPhotoPreview, setEditPhotoPreview] = useState(null)
 
+  // ── Clearance state ──
+  const [clearance, setClearance] = useState(null)
+  const [clearanceHistory, setClearanceHistory] = useState([])
+  const [clearanceLoading, setClearanceLoading] = useState(true)
+  const [clearanceError, setClearanceError] = useState('')
+  const [clearanceSuccess, setClearanceSuccess] = useState('')
+  const [initiating, setInitiating] = useState(false)
+
   useEffect(() => { fetchLaptops() }, [])
 
   const fetchLaptops = async () => {
@@ -46,6 +95,81 @@ export default function StudentDashboard() {
       setLaptops(res.data)
     } catch (err) {
       console.error(err)
+    }
+  }
+
+  const fetchClearance = useCallback(async () => {
+    const studentId = user?.studentId
+    if (!studentId) { setClearanceLoading(false); return }
+    setClearanceLoading(true)
+    setClearanceError('')
+    try {
+      const res = await API.get(`/clearance/status/${studentId}`)
+      setClearance(res.data.clearanceRequest ?? res.data)
+      setClearanceHistory(res.data.history ?? [])
+    } catch (err) {
+      if (err.response?.status === 404) {
+        setClearance(null)
+        setClearanceHistory([])
+      } else {
+        setClearanceError(err.response?.data?.message || 'Failed to load clearance status.')
+      }
+    } finally {
+      setClearanceLoading(false)
+    }
+  }, [user?.studentId])
+
+  useEffect(() => { fetchClearance() }, [fetchClearance])
+
+  useEffect(() => {
+    if (!socket || !user?.studentId) return
+
+    socket.emit('clearance:subscribe', { studentId: user.studentId })
+
+    socket.on('verification:started', () => {
+      setClearanceSuccess('Verification process started...')
+    })
+
+    socket.on('verification:status-changed', (data) => {
+      setClearance(prev => {
+        if (!prev || prev.id !== data.requestId) return prev
+        const updatedApprovals = (prev.approvals ?? []).map(a =>
+          a.id === data.approvalId ? { ...a, status: data.status, verificationStatus: data.verificationStatus } : a
+        )
+        return { ...prev, approvals: updatedApprovals }
+      })
+    })
+
+    socket.on('verification:completed', () => {
+      setClearanceSuccess('Verification process completed.')
+      fetchClearance()
+    })
+
+    socket.on('notification:new', (data) => {
+      setClearanceSuccess(data.title + ': ' + data.body)
+    })
+
+    return () => {
+      socket.emit('clearance:unsubscribe', { studentId: user.studentId })
+      socket.off('verification:started')
+      socket.off('verification:status-changed')
+      socket.off('verification:completed')
+      socket.off('notification:new')
+    }
+  }, [socket, user?.studentId, fetchClearance])
+
+  const handleInitiateClearance = async () => {
+    setInitiating(true)
+    setClearanceError('')
+    setClearanceSuccess('')
+    try {
+      await API.post('/clearance/initiate')
+      setClearanceSuccess('Clearance request submitted successfully.')
+      fetchClearance()
+    } catch (err) {
+      setClearanceError(err.response?.data?.message || 'Failed to initiate clearance request.')
+    } finally {
+      setInitiating(false)
     }
   }
 
@@ -211,7 +335,7 @@ export default function StudentDashboard() {
                   <div style={styles.laptopItem}>
                     <div style={styles.laptopPhotoWrap}>
                       {laptop.photo_url
-                        ? <img src={`${BASE_URL}${laptop.photo_url}`} alt={laptop.brand} style={styles.laptopPhoto} />
+                        ? <img src={buildPhotoUrl(laptop.photo_url)} alt={laptop.brand} style={styles.laptopPhoto} />
                         : <div style={styles.noPhoto}>📷</div>}
                     </div>
 
@@ -308,6 +432,111 @@ export default function StudentDashboard() {
             )}
           </div>
 
+          {/* ── Clearance Status ── */}
+          <div style={styles.card}>
+            <h2 style={styles.cardTitle}>Academic Clearance</h2>
+
+            {clearanceError && <div style={styles.error}>{clearanceError}</div>}
+            {clearanceSuccess && <div style={styles.success}>{clearanceSuccess}</div>}
+
+            {clearanceLoading ? (
+              <p style={styles.empty}>Loading clearance status…</p>
+            ) : clearance ? (
+              <div>
+                {/* Status row */}
+                <div style={styles.clearanceHeader}>
+                  <div>
+                    <span style={{ ...styles.badge, ...clearanceStatusStyle(clearance.status) }}>
+                      {clearanceStatusLabel(clearance.status)}
+                    </span>
+                    {clearance.blocked && (
+                      <span style={{ ...styles.badge, backgroundColor: '#fff3e0', color: '#e65100', marginLeft: '8px' }}>
+                        🚫 Laptop Blocked
+                      </span>
+                    )}
+                  </div>
+                  <span style={styles.clearanceMeta}>
+                    {clearance.requestType}{clearance.academicYear ? ` · ${clearance.academicYear}` : ''}
+                  </span>
+                </div>
+
+                {/* Progress bar */}
+                <div style={styles.progressWrap}>
+                  <div style={styles.progressLabelRow}>
+                    <span style={styles.progressLabel}>Progress</span>
+                    <span style={styles.progressPct}>{clearance.progressPercentage ?? 0}%</span>
+                  </div>
+                  <div style={styles.progressTrack}>
+                    <div style={{
+                      ...styles.progressFill,
+                      width: `${clearance.progressPercentage ?? 0}%`,
+                      backgroundColor: (clearance.progressPercentage ?? 0) === 100 ? '#4caf50'
+                        : (clearance.progressPercentage ?? 0) > 50 ? '#0033A0' : '#ffc107',
+                    }} />
+                  </div>
+                </div>
+
+                {/* Department approvals */}
+                {(clearance.approvals ?? []).length > 0 && (
+                  <div style={styles.deptGrid}>
+                    {(clearance.approvals ?? []).map(approval => {
+                      const code = approval.departmentCode || approval.department_code || ''
+                      const name = approval.departmentName || approval.department_name || code
+                      return (
+                        <div key={approval.id} style={{
+                          ...styles.deptCard,
+                          borderColor: approval.status === 'APPROVED' ? '#a5d6a7'
+                            : approval.status === 'HOLD' ? '#ffcc80'
+                            : approval.status === 'REJECTED' ? '#ef9a9a'
+                            : approval.status === 'SKIPPED' ? '#e0e0e0' : '#ffe082',
+                          backgroundColor: approval.status === 'APPROVED' ? '#f1fff4'
+                            : approval.status === 'HOLD' ? '#fff3e0'
+                            : approval.status === 'REJECTED' ? '#fff5f5'
+                            : approval.status === 'SKIPPED' ? '#fafafa' : '#fffde7',
+                        }}>
+                          <span style={styles.deptIcon}>{DEPT_ICONS[code] || '🏢'}</span>
+                          <div style={styles.deptInfo}>
+                            <span style={styles.deptName}>{name}</span>
+                            {approval.comment && (
+                              <span style={styles.deptComment}>"{approval.comment}"</span>
+                            )}
+                          </div>
+                          <span style={{ ...styles.approvalDot, ...approvalDotStyle(approval.status) }} />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {/* Past clearances */}
+                {clearanceHistory.length > 0 && (
+                  <div style={{ marginTop: '20px' }}>
+                    <p style={styles.historyTitle}>Past Clearances</p>
+                    {clearanceHistory.map(req => (
+                      <div key={req.id} style={styles.historyItem}>
+                        <div>
+                          <span style={styles.historyType}>{req.requestType || 'Clearance'}</span>
+                          {req.academicYear && <span style={styles.historyYear}> · {req.academicYear}</span>}
+                          <p style={styles.historyDate}>{new Date(req.requestedAt).toLocaleDateString()}</p>
+                        </div>
+                        <span style={{ ...styles.badge, ...clearanceStatusStyle(req.status) }}>
+                          {clearanceStatusLabel(req.status)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center', padding: '24px 0' }}>
+                <p style={styles.empty}>No active clearance request.</p>
+                <button style={styles.button} onClick={handleInitiateClearance} disabled={initiating}>
+                  {initiating ? 'Submitting…' : '+ Initiate Clearance Request'}
+                </button>
+              </div>
+            )}
+          </div>
+
         </div>
       </div>
 
@@ -363,4 +592,25 @@ const styles = {
   editActions: { display: 'flex', gap: '12px' },
   saveBtn: { padding: '10px 24px', background: 'linear-gradient(135deg, #0033A0 0%, #002080 100%)', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '600', cursor: 'pointer' },
   cancelBtn: { padding: '10px 24px', backgroundColor: '#fff', color: '#666', border: '1px solid #ccc', borderRadius: '8px', fontSize: '14px', cursor: 'pointer' },
+  // clearance
+  clearanceHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' },
+  clearanceMeta: { fontSize: '13px', color: '#888' },
+  progressWrap: { marginBottom: '20px' },
+  progressLabelRow: { display: 'flex', justifyContent: 'space-between', marginBottom: '6px' },
+  progressLabel: { fontSize: '13px', color: '#666' },
+  progressPct: { fontSize: '13px', fontWeight: '700', color: '#333' },
+  progressTrack: { width: '100%', height: '10px', backgroundColor: '#e0e0e0', borderRadius: '99px', overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: '99px', transition: 'width 0.4s ease' },
+  deptGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '10px' },
+  deptCard: { display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '10px', border: '1px solid #e0e0e0' },
+  deptIcon: { fontSize: '20px', flexShrink: 0 },
+  deptInfo: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 },
+  deptName: { fontSize: '12px', fontWeight: '600', color: '#333' },
+  deptComment: { fontSize: '11px', color: '#888', fontStyle: 'italic', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  approvalDot: { width: '10px', height: '10px', borderRadius: '50%', flexShrink: 0 },
+  historyTitle: { fontSize: '13px', fontWeight: '700', color: '#555', marginBottom: '8px' },
+  historyItem: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', backgroundColor: '#f8f9fa', borderRadius: '8px', marginBottom: '6px' },
+  historyType: { fontSize: '13px', fontWeight: '600', color: '#333' },
+  historyYear: { fontSize: '13px', color: '#888' },
+  historyDate: { fontSize: '11px', color: '#aaa', marginTop: '2px' },
 }

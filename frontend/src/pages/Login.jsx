@@ -24,11 +24,13 @@ export default function Login() {
     setLoading(true)
     setError('')
     try {
-      const res = await API.post('/auth/login', { username, password })
+      const res = await API.post('/auth/login', { username: username.trim(), password })
       login(res.data.user, res.data.token)
-      if (res.data.user.role === 'STUDENT') navigate('/student')
-      else if (res.data.user.role === 'GUARD') navigate('/guard')
-      else if (res.data.user.role === 'ADMIN') navigate('/admin')
+      const role = res.data.user.role
+      if (role === 'STUDENT') navigate('/student')
+      else if (role === 'GUARD') navigate('/guard')
+      else if (role === 'ADMIN') navigate('/admin')
+      else navigate('/officer')
     } catch (err) {
       setError(err.response?.data?.message || 'Login failed')
     } finally {

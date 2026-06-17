@@ -1,15 +1,26 @@
 generator client {
-  provider = "prisma-client-js"
+  provider   = "prisma-client-js"
+  engineType = "library"
 }
 
 datasource db {
   provider = "postgresql"
 }
 
+// ============================================
+// ENUMS
+// ============================================
+
 enum Role {
   STUDENT
   GUARD
   ADMIN
+  LIBRARY_OFFICER
+  FINANCE_OFFICER
+  DORM_OFFICER
+  REGISTRAR_OFFICER
+  DEPARTMENT_OFFICER
+  LAPTOP_SECURITY_OFFICER
 }
 
 enum UpdateRequestStatus {
@@ -29,6 +40,98 @@ enum VerificationStatus {
   BLOCKED
 }
 
+// Laptop security status that can block clearance automatically
+enum LaptopSecurityStatus {
+  OK
+  LOST
+  STOLEN
+}
+
+// Clearance lifecycle status
+enum ClearanceStatus {
+  PENDING
+  PARTIALLY_CLEARED
+  CLEARED
+  BLOCKED
+  REJECTED
+}
+
+// Per-department approval status
+enum DepartmentApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  HOLD
+  SKIPPED
+}
+
+// Library record status
+enum LibraryRecordStatus {
+  ACTIVE
+  RETURNED
+  OVERDUE
+  LOST
+}
+
+// Financial transaction status
+enum FinancialTransactionStatus {
+  PAID
+  PENDING
+  OVERDUE
+  WAIVED
+}
+
+// Financial transaction type
+enum FinancialTransactionType {
+  TUITION
+  FEE
+  FINE
+  OTHER
+}
+
+// Dormitory inspection status
+enum DormitoryInspectionStatus {
+  PASSED
+  FAILED
+  PENDING
+}
+
+// Disciplinary record severity
+enum DisciplinarySeverity {
+  MINOR
+  MAJOR
+  CRITICAL
+}
+
+// Service obligation status
+enum ServiceObligationStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  OVERDUE
+}
+
+// Project equipment status
+enum ProjectEquipmentStatus {
+  CHECKED_OUT
+  RETURNED
+  OVERDUE
+  DAMAGED
+}
+
+// Auto-verification status
+enum AutoVerificationStatus {
+  PENDING
+  AUTO_APPROVED
+  NEEDS_REVIEW
+  REJECTED
+  BLOCKED
+}
+
+// ============================================
+// USER & AUTHENTICATION MODELS
+// ============================================
+
 model User {
   id        String   @id @default(uuid())
   name      String
@@ -43,12 +146,12 @@ model User {
   verificationCode       String?
   verificationCodeExpiry DateTime?
 
-  student  Student? @relation(fields: [studentId], references: [id])
+  student Student? @relation(fields: [studentId], references: [id])
 
-  laptops          Laptop[]
-  scanLogs         GateLog[]
-  verifiedLaptops  Laptop[]    @relation("LaptopVerifier")
-  guestPasses      GuestPass[]
+  laptops         Laptop[]
+  scanLogs        GateLog[]
+  verifiedLaptops Laptop[]    @relation("LaptopVerifier")
+  guestPasses     GuestPass[]
 
   studentUpdateRequests LaptopUpdateRequest[] @relation("StudentUpdateRequests")
   reviewedRequests      LaptopUpdateRequest[] @relation("ReviewerUpdateRequests")
@@ -56,17 +159,31 @@ model User {
   transfersFrom LaptopTransferLog[] @relation("TransferFrom")
   transfersTo   LaptopTransferLog[] @relation("TransferTo")
   transfersBy   LaptopTransferLog[] @relation("TransferredBy")
+
+  // Clearance relations
+  clearanceRequests     ClearanceRequest[]     @relation("StudentClearanceRequests")
+  departmentAssignments DepartmentAssignment[]
+  clearanceApprovals    ClearanceApproval[]
+  clearanceAuditLogs    ClearanceAuditLog[]
+
+  // Auto-verification relations
+  dormitoryInspections  DormitoryInspection[]
+  verificationAuditLogs VerificationAuditLog[]
+
+  // Notification relations
+  notificationPreferences NotificationChannelPreference[]
+  notificationDeliveries  NotificationDelivery[]
 }
 
 model Student {
-  id          String  @id
-  username    String  @unique
-  name        String
-  email       String? @unique
-  photo       String?
-  department  String
+  id           String  @id
+  username     String  @unique
+  name         String
+  email        String? @unique
+  photo        String?
+  department   String
   passwordHash String? @map("password_hash")
-  isActivated Boolean @default(false)
+  isActivated  Boolean @default(false)
 
   // OTP activation state (cleared after successful verification)
   otpCode      String?
@@ -75,7 +192,24 @@ model Student {
   pendingEmail String?
 
   user User?
+
+  // Clearance relations
+  clearanceRequests ClearanceRequest[]
+
+  // Auto-verification relations
+  libraryRecords        LibraryRecord[]
+  financialTransactions FinancialTransaction[]
+  dormitoryInspections  DormitoryInspection[]
+  disciplinaryRecords   DisciplinaryRecord[]
+  serviceObligations    ServiceObligation[]
+  projectEquipment      ProjectEquipment[]
+  verificationCaches    VerificationCache[]
+  verificationAuditLogs VerificationAuditLog[]
 }
+
+// ============================================
+// LAPTOP MANAGEMENT MODELS
+// ============================================
 
 model Laptop {
   id           String   @id @default(uuid())
@@ -97,8 +231,17 @@ model Laptop {
   verifiedBy         User?              @relation("LaptopVerifier", fields: [verifiedById], references: [id])
   blockReason        String?
 
+  // Security status used to automatically block or flag clearance if LOST/STOLEN
+  securityStatus LaptopSecurityStatus @default(OK)
+
   updateRequests LaptopUpdateRequest[]
   transferLogs   LaptopTransferLog[]
+
+  // Clearance blocking relation
+  blockedClearanceRequests ClearanceRequest[]
+
+  @@index([ownerId])
+  @@index([verifiedById])
 }
 
 model GateLog {
@@ -106,8 +249,8 @@ model GateLog {
   scanType  ScanType
   scannedAt DateTime @default(now())
 
-  laptopId    String?
-  laptop      Laptop?    @relation(fields: [laptopId], references: [id])
+  laptopId String?
+  laptop   Laptop? @relation(fields: [laptopId], references: [id])
 
   guestPassId String?
   guestPass   GuestPass? @relation(fields: [guestPassId], references: [id])
@@ -115,7 +258,7 @@ model GateLog {
   scannedById String
   scannedBy   User   @relation(fields: [scannedById], references: [id])
 
-  action      String?
+  action String?
 }
 
 model GuestPass {
@@ -155,14 +298,16 @@ model LaptopUpdateRequest {
 }
 
 model Notification {
-  id        String   @id @default(uuid())
-  type      String   // e.g. "LAPTOP_BLOCKED"
-  title     String
-  body      String
-  isRead    Boolean  @default(false)
-  createdAt DateTime @default(now())
-  laptopId  String?
-  guardId   String?
+  id                 String   @id @default(uuid())
+  type               String // e.g. "LAPTOP_BLOCKED", "CLEARANCE_APPROVED", "CLEARANCE_REJECTED"
+  title              String
+  body               String
+  isRead             Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  laptopId           String?
+  guardId            String?
+  clearanceRequestId String?
+  studentId          String?
 }
 
 model LaptopTransferLog {
@@ -178,4 +323,319 @@ model LaptopTransferLog {
   transferredAt   DateTime @default(now())
 
   @@map("laptop_transfer_logs")
+}
+
+// ============================================
+// CLEARANCE MANAGEMENT MODELS
+// ============================================
+
+model ClearanceDepartment {
+  id          String  @id @default(uuid())
+  code        String  @unique // e.g., "REGISTRAR", "LIBRARY", "FINANCE"
+  name        String // e.g., "Registrar Office", "Library Office"
+  description String?
+  isActive    Boolean @default(true)
+  orderIndex  Int     @default(0) // For sequencing the clearance workflow
+
+  assignments DepartmentAssignment[]
+  approvals   ClearanceApproval[]
+
+  createdAt DateTime @default(now())
+
+  @@map("clearance_departments")
+}
+
+model DepartmentAssignment {
+  id           String              @id @default(uuid())
+  departmentId String
+  department   ClearanceDepartment @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isApprover   Boolean             @default(true)
+  assignedAt   DateTime            @default(now())
+
+  @@unique([departmentId, userId])
+  @@map("department_assignments")
+}
+
+model ClearanceRequest {
+  id                String          @id @default(uuid())
+  studentId         String
+  student           Student         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  requestedById     String?
+  requestedBy       User?           @relation("StudentClearanceRequests", fields: [requestedById], references: [id])
+  requestedAt       DateTime        @default(now())
+  status            ClearanceStatus @default(PENDING)
+  blocked           Boolean         @default(false)
+  blockedReason     String?
+  blockedByLaptopId String?
+  blockedByLaptop   Laptop?         @relation(fields: [blockedByLaptopId], references: [id])
+
+  // Academic context
+  academicYear String? // e.g., "2023/2024"
+  semester     String? // e.g., "1" or "2"
+  requestType  String  @default("GRADUATION") // GRADUATION, WITHDRAWAL, TRANSFER
+
+  certificateUrl String? // e.g. "/uploads/certificates/<requestId>.pdf"
+
+  approvals ClearanceApproval[]
+  auditLogs ClearanceAuditLog[]
+
+  @@index([studentId, status])
+  @@index([status, requestedAt])
+  @@map("clearance_requests")
+}
+
+model ClearanceApproval {
+  id           String                   @id @default(uuid())
+  requestId    String
+  request      ClearanceRequest         @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   ClearanceDepartment      @relation(fields: [departmentId], references: [id])
+  approverId   String?
+  approver     User?                    @relation(fields: [approverId], references: [id])
+  status       DepartmentApprovalStatus @default(PENDING)
+  comment      String?
+  actedAt      DateTime?
+
+  // Additional clearance-specific fields
+  issueType        String? // e.g., "UNPAID_FEES", "MISSING_BOOK", "STOLEN_LAPTOP"
+  issueDescription String?
+  autoApproved     Boolean @default(false)
+
+  // Auto-verification fields
+  verificationStatus         AutoVerificationStatus @default(PENDING)
+  verificationResult         Json? // Store detailed verification results as JSON
+  verificationFailureReasons Json? // Specific reasons for verification failure as JSON array
+  verifiedAt                 DateTime? // When auto-verification occurred
+  needsManualReview          Boolean                @default(false) // Flag for cases requiring human judgment
+  reviewReasons              Json? // Reasons why manual review is needed as JSON array
+
+  @@unique([requestId, departmentId])
+  @@index([departmentId, status])
+  @@index([requestId])
+  @@map("clearance_approvals")
+}
+
+model ClearanceAuditLog {
+  id            String           @id @default(uuid())
+  requestId     String
+  request       ClearanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  action        String // e.g., "REQUEST_INITIATED", "DEPARTMENT_APPROVED", "CLEARANCE_COMPLETED"
+  performedById String?
+  performedBy   User?            @relation(fields: [performedById], references: [id])
+  meta          Json? // Store additional context as JSON
+  createdAt     DateTime         @default(now())
+
+  @@index([requestId, createdAt])
+  @@map("clearance_audit_logs")
+}
+
+model BulkClearanceJob {
+  id                        String    @id
+  status                    String    @default("PENDING")
+  initiatedById             String?
+  inputCount                Int       @default(0)
+  uniqueValidCount          Int       @default(0)
+  processedCount            Int       @default(0)
+  verificationProcessedCount Int      @default(0)
+  createdRequestsCount      Int       @default(0)
+  skippedCount              Int       @default(0)
+  failedCount               Int       @default(0)
+  invalidFormatCount        Int       @default(0)
+  progressPercent           Int       @default(0)
+  results                   Json?
+  errors                    Json      @default("[]")
+  skipped                   Json      @default("[]")
+  createdRequestIds         Json      @default("[]")
+  meta                      Json?
+  startedAt                 DateTime  @default(now())
+  completedAt               DateTime?
+
+  @@index([status])
+  @@index([initiatedById])
+  @@map("bulk_clearance_jobs")
+}
+
+// ============================================
+// AUTO-VERIFICATION MODELS
+// ============================================
+
+model LibraryRecord {
+  id         String              @id @default(uuid())
+  studentId  String
+  student    Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  bookIsbn   String?
+  bookTitle  String?
+  borrowDate DateTime?
+  dueDate    DateTime?
+  returnDate DateTime?
+  fineAmount Decimal?            @db.Decimal(10, 2)
+  status     LibraryRecordStatus @default(ACTIVE)
+  createdAt  DateTime            @default(now())
+
+  @@index([studentId, status])
+  @@index([status])
+  @@map("library_records")
+}
+
+model FinancialTransaction {
+  id              String                     @id @default(uuid())
+  studentId       String
+  student         Student                    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  transactionType FinancialTransactionType
+  amount          Decimal                    @db.Decimal(10, 2)
+  paymentDate     DateTime?
+  academicYear    String? // e.g., "2023/2024"
+  semester        String? // e.g., "1" or "2"
+  status          FinancialTransactionStatus @default(PENDING)
+  description     String?
+  referenceNumber String?
+  createdAt       DateTime                   @default(now())
+
+  @@index([studentId, status])
+  @@index([status])
+  @@index([academicYear, semester])
+  @@map("financial_transactions")
+}
+
+model DormitoryInspection {
+  id             String                    @id @default(uuid())
+  studentId      String
+  student        Student                   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  roomNumber     String?
+  inspectionDate DateTime?
+  inspectorId    String?
+  inspector      User?                     @relation(fields: [inspectorId], references: [id])
+  status         DormitoryInspectionStatus @default(PENDING)
+  issues         String?
+  resolvedDate   DateTime?
+  createdAt      DateTime                  @default(now())
+
+  @@index([studentId, status])
+  @@index([status])
+  @@map("dormitory_inspections")
+}
+
+model DisciplinaryRecord {
+  id           String               @id @default(uuid())
+  studentId    String
+  student      Student              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  incidentDate DateTime?
+  description  String?
+  severity     DisciplinarySeverity @default(MINOR)
+  resolution   String?
+  resolvedDate DateTime?
+  createdAt    DateTime             @default(now())
+
+  @@index([studentId, severity])
+  @@index([severity])
+  @@map("disciplinary_records")
+}
+
+model ServiceObligation {
+  id             String                  @id @default(uuid())
+  studentId      String
+  student        Student                 @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  obligationType String?
+  hoursRequired  Int?
+  hoursCompleted Int?
+  deadlineDate   DateTime?
+  status         ServiceObligationStatus @default(PENDING)
+  description    String?
+  supervisorName String?
+  createdAt      DateTime                @default(now())
+
+  @@index([studentId, status])
+  @@index([status])
+  @@map("service_obligations")
+}
+
+model ProjectEquipment {
+  id                 String                 @id @default(uuid())
+  studentId          String
+  student            Student                @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  projectCode        String?
+  equipmentId        String?
+  equipmentName      String?
+  checkoutDate       DateTime?
+  expectedReturnDate DateTime?
+  actualReturnDate   DateTime?
+  conditionOnReturn  String?
+  status             ProjectEquipmentStatus @default(CHECKED_OUT)
+  notes              String?
+  createdAt          DateTime               @default(now())
+
+  @@index([studentId, status])
+  @@index([status])
+  @@map("project_equipment")
+}
+
+model VerificationCache {
+  id                 String                 @id @default(uuid())
+  studentId          String
+  student            Student                @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  departmentCode     String // e.g., "REGISTRAR", "LIBRARY", "FINANCE"
+  verificationResult Json? // Store verification result as JSON
+  verificationStatus AutoVerificationStatus @default(PENDING)
+  verifiedAt         DateTime?
+  expiresAt          DateTime?
+  createdAt          DateTime               @default(now())
+
+  @@unique([studentId, departmentCode])
+  @@index([studentId, departmentCode])
+  @@index([expiresAt])
+  @@map("verification_cache")
+}
+
+model VerificationAuditLog {
+  id               String   @id @default(uuid())
+  studentId        String
+  student          Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  departmentCode   String // e.g., "REGISTRAR", "LIBRARY", "FINANCE"
+  action           String // e.g., "AUTO_VERIFICATION", "MANUAL_OVERRIDE", "RE_VERIFICATION"
+  performedById    String?
+  performedBy      User?    @relation(fields: [performedById], references: [id])
+  oldStatus        String?
+  newStatus        String?
+  verificationData Json? // Store verification criteria and results as JSON
+  justification    String? // For manual overrides
+  createdAt        DateTime @default(now())
+
+  @@index([studentId])
+  @@index([departmentCode])
+  @@index([createdAt])
+  @@map("verification_audit_logs")
+}
+
+model NotificationChannelPreference {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   String // "EMAIL", "SMS", "IN_APP"
+  enabled   Boolean  @default(true)
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@unique([userId, channel])
+  @@index([userId])
+  @@map("notification_channel_preferences")
+}
+
+model NotificationDelivery {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventType      String // "VERIFICATION_SUCCESS", "VERIFICATION_FAILED", etc.
+  channel        String
+  status         String // "SENT", "FAILED", "PENDING"
+  notificationId String?
+  title          String
+  body           String
+  metadata       Json?
+  deliveredAt    DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([userId])
+  @@index([eventType])
+  @@map("notification_deliveries")
 }

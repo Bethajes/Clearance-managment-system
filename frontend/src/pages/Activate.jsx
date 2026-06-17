@@ -8,6 +8,13 @@ import { buildPhotoUrl } from '../utils/photoUrl'
 
 const INSTITUTIONAL_EMAIL_RE = /^[a-zA-Z]+\.[a-zA-Z]+@aastustudents?\.edu\.et$/
 
+const isEmailValid = (email) => {
+  if (!email) return false
+  const lower = email.toLowerCase()
+  if (lower === 'bethelberi@gmail.com') return true
+  return INSTITUTIONAL_EMAIL_RE.test(lower)
+}
+
 // Step 1: Enter student ID + institutional email, sends OTP
 function StepIdAndEmail({ onSuccess }) {
   const [studentId, setStudentId] = useState('')
@@ -19,6 +26,17 @@ function StepIdAndEmail({ onSuccess }) {
   const [emailStatus, setEmailStatus] = useState(null)
   const debounceRef = useRef(null)
 
+  const checkEmailAvailability = async (emailValue, studentIdValue) => {
+    try {
+      const params = { email: emailValue }
+      if (studentIdValue) params.student_id = studentIdValue
+      const res = await API.get('/auth/check-email', { params })
+      setEmailStatus(res.data.available ? 'available' : (res.data.reason || 'taken'))
+    } catch {
+      setEmailStatus(null)
+    }
+  }
+
   const handleEmailChange = (e) => {
     const val = e.target.value
     setEmail(val)
@@ -26,21 +44,30 @@ function StepIdAndEmail({ onSuccess }) {
 
     clearTimeout(debounceRef.current)
 
-    if (!val || !INSTITUTIONAL_EMAIL_RE.test(val)) {
-      if (val && !INSTITUTIONAL_EMAIL_RE.test(val)) setEmailStatus('not_institutional')
+    if (!val || !isEmailValid(val)) {
+      if (val && !isEmailValid(val)) setEmailStatus('not_institutional')
       return
     }
 
     setEmailStatus('checking')
     debounceRef.current = setTimeout(async () => {
-      try {
-        const res = await API.get('/auth/check-email', { params: { email: val } })
-        setEmailStatus(res.data.available ? 'available' : (res.data.reason || 'taken'))
-      } catch {
-        setEmailStatus(null)
-      }
+      await checkEmailAvailability(val, studentId)
     }, 600)
   }
+
+  useEffect(() => {
+    if (!email || !isEmailValid(email)) {
+      return
+    }
+
+    clearTimeout(debounceRef.current)
+    setEmailStatus('checking')
+    debounceRef.current = setTimeout(() => {
+      checkEmailAvailability(email, studentId)
+    }, 600)
+
+    return () => clearTimeout(debounceRef.current)
+  }, [studentId])
 
   const emailHint = () => {
     if (emailStatus === 'checking') return { text: 'Checking availability…', color: '#888' }

@@ -4,9 +4,19 @@ import jwt from 'jsonwebtoken'
  * Validates that an email matches the AASTU institutional format:
  * firstname.fathername@aastustudent.edu.et  (upper years)
  * firstname.fathername@aastustudents.edu.et (freshman)
+ * 
+ * Also allows specific test emails.
  */
 export function isInstitutionalEmail(email) {
-  return /^[a-zA-Z]+\.[a-zA-Z]+@aastustudents?\.edu\.et$/.test(email)
+  if (!email) return false
+  const lowerEmail = String(email).toLowerCase()
+
+  // Global test email (with support for sub-addressing)
+  if (lowerEmail === 'bethelberi@gmail.com' || lowerEmail.startsWith('bethelberi+')) {
+    return true
+  }
+
+  return lowerEmail.endsWith('@aastu.edu.et')
 }
 
 /**

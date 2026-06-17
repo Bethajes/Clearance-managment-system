@@ -8,14 +8,10 @@ export default function AASTUFooter() {
       <div style={styles.goldBar} aria-hidden />
       <div style={styles.inner}>
         <p style={styles.university}>
-          Addis Ababa Science and Technology University
+          AASTU ICT Directorate
         </p>
         <div style={styles.meta}>
-          <span>Official ICT Campus Security Operations Platform</span>
-          <span style={styles.separator} aria-hidden>
-            ·
-          </span>
-          <span>Akaky Kaliti, Addis Ababa, Ethiopia</span>
+          <span>Digital Student Services Platform</span>
           <span style={styles.separator} aria-hidden>
             ·
           </span>

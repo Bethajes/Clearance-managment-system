@@ -1,0 +1,295 @@
+# Implementation Plan
+
+Convert the feature design into a series of prompts for a code-generation LLM that will implement each step with incremental progress. Make sure that each prompt builds on the previous prompts, and ends with wiring things together. There should be no hanging or orphaned code that isn't integrated into a previous step. Focus ONLY on tasks that involve writing, modifying, or testing code.
+
+- [x] 1. Create database schema additions for auto-verification
+ - Create new tables: library_records, financial_transactions, dormitory_inspections, disciplinary_records, service_obligations, project_equipment, verification_cache, verification_audit_logs
+ - Add appropriate indexes on student_id and frequently queried columns
+ - Create Prisma schema definitions for all new tables
+ - Update existing Prisma schema with new enum values and relationships
+ - _Requirements: Design Data Models section_
+
+- [x] 2. Implement core auto-verification service infrastructure
+- [x] 2.1 Create AutoVerificationService class
+  - Implement verifyStudent method that routes to department verifiers
+  - Implement bulkVerifyStudents with parallel processing and rate limiting
+  - Implement getVerificationStatus for comprehensive status retrieval
+  - Add error handling with retry logic and fallback strategies
+  - _Requirements: Design Components and Interfaces section_
+- [x] 2.2 Write property test — Property 1: Comprehensive Department Auto-Verification
+  - **Property 1: Comprehensive Department Auto-Verification**
+  - **Validates: Requirements 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9**
+- [x] 2.3 Write property test — Property 18: Central Database Query on Clearance Initiation
+  - **Property 18: Central Database Query on Clearance Initiation**
+  - **Validates: Requirements 1.1**
+- [x] 2.4 Write property test — Property 19: Student Search Across Database
+  - **Property 19: Student Search Across Database**
+  - **Validates: Requirements 3.5**
+
+- [x] 3. Implement department verification engines
+- [x] 3.1 Create RegistrarVerifier engine
+  - Query academic records and registration status from central database
+  - Implement verification criteria for academic standing
+  - Return auto-approval or manual review reasons
+  - _Requirements: Property 1_
+- [x] 3.2 Create LibraryVerifier engine
+  - Query book borrowings, fines, and overdue items
+  - Implement verification criteria for library clearance
+  - Calculate outstanding amounts and items
+  - _Requirements: Property 1_
+- [x] 3.3 Create FinanceVerifier engine
+  - Query tuition payments and outstanding fees
+  - Implement verification criteria for financial clearance
+  - Calculate payment status and amounts due
+  - _Requirements: Property 1_
+- [x] 3.4 Create DormitoryVerifier engine
+  - Query room inspection records and property issues
+  - Implement verification criteria for dormitory clearance
+  - Check inspection status and unresolved issues
+  - _Requirements: Property 1_
+- [x] 3.5 Create DisciplineVerifier engine
+  - Query conduct records and disciplinary actions
+  - Implement verification criteria for disciplinary clearance
+  - Check severity and resolution status
+  - _Requirements: Property 1_
+- [x] 3.6 Create StudentAffairsVerifier engine
+  - Query service obligations and extracurricular records
+  - Implement verification criteria for service clearance
+  - Check hours completed vs required
+  - _Requirements: Property 1_
+- [x] 3.7 Create DepartmentHeadVerifier engine
+  - Query project completion and equipment returns
+  - Implement verification criteria for department clearance
+  - Check project status and equipment condition
+  - _Requirements: Property 1_
+- [x] 3.8 Integrate existing LaptopSecurityVerifier
+  - Extend existing laptop security checks for auto-verification
+  - Integrate with auto-verification service interface
+  - _Requirements: Property 1_
+
+- [x] 4. Implement auto-approval and manual review logic
+- [x] 4.1 Implement auto-approval logic for complete records
+  - Add logic to automatically approve clearances when all criteria pass
+  - Update clearance_approvals table with auto_approved flag
+  - Set approverId to system user for auto-approvals
+  - _Requirements: Property 2_
+- [x] 4.2 Implement manual review flagging for incomplete data
+  - Add logic to flag cases needing manual review
+  - Store specific verification failure reasons
+  - Set priority levels based on urgency factors
+  - _Requirements: Property 3_
+- [x] 4.3 Write property test — Property 2: Auto-Approval for Complete Records
+  - **Property 2: Auto-Approval for Complete Records**
+  - **Validates: Requirements 1.10**
+- [x] 4.4 Write property test — Property 3: Manual Review Flagging for Incomplete Data
+  - **Property 3: Manual Review Flagging for Incomplete Data**
+  - **Validates: Requirements 1.11**
+
+- [x] 5. Implement laptop security block propagation
+- [x] 5.1 Enhance existing laptop security check for auto-blocking
+  - Modify clearance initiation to check laptop security status
+  - Implement block propagation across all departments
+  - Set blocked flag and blockedByLaptopId in clearance_requests
+  - _Requirements: Property 4_
+- [x] 5.2 Implement security block resolution logic
+  - Add logic to unblock when laptop security issues are resolved
+  - Re-evaluate department verifications after unblocking
+  - Update clearance status based on re-verification results
+  - _Requirements: Property 5_
+- [x] 5.3 Write property test — Property 4: Laptop Security Block Propagation
+  - **Property 4: Laptop Security Block Propagation**
+  - **Validates: Requirements 2.1**
+- [x] 5.4 Write property test — Property 5: Security Block Resolution
+  - **Property 5: Security Block Resolution**
+  - **Validates: Requirements 2.2**
+- [x] 5.5 Write property test — Property 22: Security Block Notification
+  - **Property 22: Security Block Notification**
+  - **Validates: Requirements 2.3, 2.4**
+
+- [x] 6. Implement department-specific data access controls
+- [x] 6.1 Enhance role-based access for department officers
+  - Modify existing auth middleware for department-specific filtering
+  - Add database-level department filtering to all queries
+  - Implement department assignment validation
+  - _Requirements: Property 6_
+- [x] 6.2 Implement verification status transparency in queues
+  - Modify department queue API to include auto-verification status
+  - Add verification failure reasons to queue responses
+  - Include auto-approval timestamps and criteria met
+  - _Requirements: Property 7_
+- [x] 6.3 Write property test — Property 6: Department-Specific Data Access
+  - **Property 6: Department-Specific Data Access**
+  - **Validates: Requirements 3.1, 10.1, 10.2**
+- [x] 6.4 Write property test — Property 7: Verification Status Transparency
+  - **Property 7: Verification Status Transparency**
+  - **Validates: Requirements 3.2, 3.3, 3.4**
+
+- [x] 7. Checkpoint — Ensure all tests pass, ask the user if questions arise.
+
+- [x] 8. Implement bulk clearance processing
+- [x] 8.1 Create bulk clearance initiation endpoint
+  - Implement POST /api/clearance/auto-verify/bulk endpoint
+  - Accept CSV/JSON batch uploads of student IDs
+  - Create clearance requests for all students in batch
+  - Trigger auto-verification across all departments
+  - _Requirements: Property 8_
+- [x] 8.2 Implement bulk processing job tracking
+  - Create job tracking system for bulk operations
+  - Implement progress tracking with WebSocket updates
+  - Add completion reports and error summaries
+  - _Requirements: Property 20_
+- [x] 8.3 Implement immediate data availability for new students
+  - Modify student creation to trigger clearance visibility
+  - Ensure new students appear in department queues immediately
+  - Update search functionality to include all students
+  - _Requirements: Property 21_
+- [x] 8.4 Write property test — Property 8: Bulk Clearance Initiation
+  - **Property 8: Bulk Clearance Initiation**
+  - **Validates: Requirements 4.1, 4.2**
+- [x] 8.5 Write property test — Property 20: Bulk Processing Progress Tracking
+  - **Property 20: Bulk Processing Progress Tracking**
+  - **Validates: Requirements 4.4**
+- [x] 8.6 Write property test — Property 21: Immediate Data Availability
+  - **Property 21: Immediate Data Availability**
+  - **Validates: Requirements 4.5**
+
+- [x] 9. Implement student dashboard enhancements
+- [x] 9.1 Enhance student clearance status endpoint
+  - Modify GET /api/clearance/status/:studentId for auto-verification
+  - Include verification status for all eight departments
+  - Add real-time update capability via WebSocket
+  - _Requirements: Property 9_
+- [x] 9.2 Implement rejection reason aggregation
+  - Modify rejection handling to aggregate reasons from multiple departments
+  - Create consolidated rejection view for students
+  - Include specific database-derived rejection reasons
+  - _Requirements: Property 10_
+- [x] 9.3 Implement issue resolution re-verification
+  - Add triggers for re-verification when issues are resolved
+  - Monitor database changes affecting clearance status
+  - Automatically update clearance status after re-verification
+  - _Requirements: Property 11_
+- [x]* 9.4 Write property test — Property 9: Student Dashboard Completeness
+  - **Property 9: Student Dashboard Completeness**
+  - **Validates: Requirements 5.1, 5.4**
+- [x]* 9.5 Write property test — Property 10: Rejection Reason Aggregation
+  - **Property 10: Rejection Reason Aggregation**
+  - **Validates: Requirements 5.2, 5.3**
+- [x]* 9.6 Write property test — Property 11: Issue Resolution Re-verification
+  - **Property 11: Issue Resolution Re-verification**
+  - **Validates: Requirements 5.5**
+
+- [x] 10. Implement comprehensive audit logging
+- [x] 10.1 Create verification audit logging service
+  - Implement audit log creation for all verification actions
+  - Include criteria, data sources, results, and performer info
+  - Log manual overrides with original and override data
+  - _Requirements: Property 12_
+- [x] 10.2 Implement audit log query capabilities
+  - Create GET /api/clearance/auto-verify/audit-logs endpoint
+  - Implement filtering by date range, department, student, action type
+  - Apply role-based access controls to audit log queries
+  - _Requirements: Property 13_
+- [x]* 10.3 Write property test — Property 12: Comprehensive Audit Logging
+  - **Property 12: Comprehensive Audit Logging**
+  - **Validates: Requirements 7.1, 7.2, 7.3, 7.4**
+- [x]* 10.4 Write property test — Property 13: Audit Log Query Capability
+  - **Property 13: Audit Log Query Capability**
+  - **Validates: Requirements 7.5, 10.3**
+
+- [x] 11. Checkpoint — Ensure all tests pass, ask the user if questions arise.
+
+- [x] 12. Implement manual override system
+- [x] 12.1 Create manual override endpoint
+  - Implement POST /api/clearance/auto-verify/override/:approvalId
+  - Require non-empty justification for overrides
+  - Log both original auto-verification result and manual decision
+  - _Requirements: Property 14_
+- [x] 12.2 Implement override pattern monitoring
+  - Add tracking for override frequency by officer and department
+  - Implement threshold-based administrative review flags
+  - Create alert generation for override patterns
+  - _Requirements: Property 15_
+- [x]* 12.3 Write property test — Property 14: Manual Override with Justification
+  - **Property 14: Manual Override with Justification**
+  - **Validates: Requirements 8.1, 8.2, 8.5**
+- [x]* 12.4 Write property test — Property 15: Override Pattern Monitoring
+  - **Property 15: Override Pattern Monitoring**
+  - **Validates: Requirements 8.3, 8.4**
+
+- [x] 13. Implement notification system enhancements
+- [x] 13.1 Enhance notification service for auto-verification
+  - Add notification triggers for manual review cases
+  - Implement real-time student notifications for status changes
+  - Add administrator notifications for bulk processing events
+  - _Requirements: Property 16_
+- [x] 13.2 Implement multi-channel notification delivery
+  - Extend notification service for in-app, email, SMS channels
+  - Add user preference management for notification channels
+  - Implement performance threshold breach alerts
+  - _Requirements: Property 16_
+- [x]* 13.3 Write property test — Property 16: Timely Notification Delivery
+  - **Property 16: Timely Notification Delivery**
+  - **Validates: Requirements 9.1, 9.2, 9.3, 9.4, 9.5**
+
+- [x] 14. Implement enhanced API security
+- [x] 14.1 Enhance role-based API security
+  - Modify existing auth middleware for department authorization
+  - Add department validation to all clearance endpoints
+  - Implement role-based dashboard content tailoring
+  - _Requirements: Property 17_
+- [x]* 14.2 Write property test — Property 17: Role-Based API Security
+  - **Property 17: Role-Based API Security**
+  - **Validates: Requirements 10.4, 10.5**
+
+- [x] 15. Implement performance optimizations
+- [x] 15.1 Add database indexes for performance
+  - Create indexes on student_id for all verification tables
+  - Add composite indexes for common query patterns
+  - Implement query optimization for department queues
+  - _Requirements: Property 23, 24_
+- [x] 15.2 Implement caching layer
+  - Add Redis cache for verification results (TTL: 1 hour)
+  - Implement in-memory cache for department queues
+  - Add database query result caching for frequent patterns
+  - _Requirements: Property 25_
+- [x]* 15.3 Write property test — Property 23: Database Index Utilization
+  - **Property 23: Database Index Utilization**
+  - **Validates: Requirements 6.1**
+- [x]* 15.4 Write property test — Property 24: Query Optimization for Department Queues
+  - **Property 24: Query Optimization for Department Queues**
+  - **Validates: Requirements 6.2**
+- [x]* 15.5 Write property test — Property 25: Caching for Real-time Dashboards
+  - **Property 25: Caching for Real-time Dashboards**
+  - **Validates: Requirements 6.3**
+
+- [x] 16. Create WebSocket server for real-time updates
+- [x] 16.1 Implement WebSocket server
+  - Create WebSocket server for real-time verification updates
+  - Implement event types: verification:started, verification:completed, verification:status-changed
+  - Add bulk processing progress events
+  - _Requirements: Design WebSocket Events section_
+- [x] 16.2 Integrate WebSocket with frontend
+  - Update frontend to connect to WebSocket server
+  - Implement real-time dashboard updates
+  - Add notification delivery via WebSocket
+  - _Requirements: Design WebSocket Events section_
+
+- [x] 17. Create frontend components for auto-verification
+- [x] 17.1 Enhance ClearanceStatusDashboard component
+  - Add auto-verification status display for all departments
+  - Implement real-time updates via WebSocket
+  - Add rejection reason aggregation display
+  - _Requirements: Property 9, 10_
+- [x] 17.2 Create department officer queue with auto-verification
+  - Modify department queue display to show auto-verification status
+  - Add filtering by verification status (auto-approved, needs-review)
+  - Display specific verification failure reasons
+  - _Requirements: Property 7_
+- [x] 17.3 Create bulk upload interface
+  - Implement CSV/JSON upload for bulk student clearance
+  - Add progress tracking display for bulk operations
+  - Create completion reports and error summaries
+  - _Requirements: Property 8, 20_
+
+- [x] 18. Final Checkpoint — Ensure all tests pass, ask the user if questions arise.
