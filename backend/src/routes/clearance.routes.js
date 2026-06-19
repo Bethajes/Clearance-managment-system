@@ -67,7 +67,7 @@ router.put(
 
 // Student endpoints
 router.post('/initiate', protect, allowRoles('STUDENT'), initiateRequest)
-router.get(/\/status\/(.+)/, protect, allowRoles('STUDENT', ...OFFICER_ROLES), (req, res, next) => {
+router.get(/\/status\/(.+)/, protect, allowRoles('STUDENT', 'GUARD', ...OFFICER_ROLES), (req, res, next) => {
   req.params.studentId = req.params[0]
   next()
 }, getStatus)

@@ -12,6 +12,7 @@ import gateRoutes from './routes/gate.routes.js'
 import guestRoutes from './routes/guest.routes.js'
 import studentRoutes from './routes/student.routes.js'
 import clearanceRoutes from './routes/clearance.routes.js'
+import holdsRoutes from './routes/holds.routes.js'
 import pool from './lib/db.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -22,6 +23,9 @@ app.use(
   cors({
     origin: [
       'http://localhost:5173',
+      'http://localhost:5174',
+      'http://127.0.0.1:5173',
+      'http://127.0.0.1:5174',
       'https://aastu-gate.vercel.app'
     ],
     credentials: true
@@ -35,6 +39,7 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
 
 // Ensure certificates upload directory exists
 fs.mkdirSync(path.join(__dirname, '../uploads/certificates'), { recursive: true })
+fs.mkdirSync(path.join(__dirname, '../uploads/hold-evidence'), { recursive: true })
 
 app.use('/api/auth', authRoutes)
 app.use('/api/laptops', laptopRoutes)
@@ -42,6 +47,7 @@ app.use('/api/gate', gateRoutes)
 app.use('/api/guests', guestRoutes)
 app.use('/api/students', studentRoutes)
 app.use('/api/clearance', clearanceRoutes)
+app.use('/api/holds', holdsRoutes)
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true })
@@ -105,6 +111,9 @@ const PORT = process.env.PORT || 5000
   const httpServer = http.createServer(app)
   initWebSocket(httpServer, [
     'http://localhost:5173',
+    'http://localhost:5174',
+    'http://127.0.0.1:5173',
+    'http://127.0.0.1:5174',
     'https://aastu-gate.vercel.app',
   ])
 

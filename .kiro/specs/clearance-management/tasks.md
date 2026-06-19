@@ -1,127 +1,74 @@
 # Implementation Plan
 
-- [x] 1. Register clearance routes in the Express app
-  - Import and mount `clearance.routes.js` in `backend/src/index.js` as `app.use('/api/clearance', clearanceRoutes)`
-  - Create the empty route and controller files with ES module boilerplate
-  - _Requirements: 9.3, 9.4_
+- [x] 1. Fix backend holds controller bugs and add missing validation
+  - [x] 1.1 Fix LIMIT/OFFSET parameter interpolation in `getDepartmentHoldsQueue`
+    - Replace raw `${idx}` template literals for LIMIT and OFFSET with proper `$N` parameterized placeholders
+    - _Requirements: 2.1, 2.7_
+  - [x] 1.2 Add officer department-assignment check to `placeHold`
+    - Before inserting a hold, verify the officer is assigned to the given `departmentId` (or is ADMIN); return 403 if not
+    - _Requirements: 3.1_
+  - [x] 1.3 Write property test — Property 4: Place hold requires non-blank reason
+    - **Property 4: Blank reason returns HTTP 400**
+    - **Validates: Requirements 3.2**
 
-- [x] 2. Implement `initiateRequest` — POST /api/clearance/initiate
-  - [x] 2.1 Write the controller function
-    - Check for existing active request (PENDING/PARTIALLY_CLEARED) for same requestType → 409
-    - Check 24-hour cooldown on most recent REJECTED request of same requestType → 429
-    - Fetch all active ClearanceDepartments
-    - Insert ClearanceRequest and one ClearanceApproval per department in a transaction
-    - Run laptop security check; set `blocked` and `blockedByLaptopId` if LOST/STOLEN laptop found
-    - Insert ClearanceAuditLog with action `REQUEST_INITIATED`
-    - Return full request with approvals and department names
-    - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7_
-  - [x] 2.2 Write property test — Property 1: Initiation creates one approval per active department
-    - **Property 1: Initiation creates one approval per active department**
-    - **Validates: Requirements 1.1**
-  - [x] 2.3 Write property test — Property 2: No duplicate active requests per requestType
-    - **Property 2: No duplicate active requests per requestType**
-    - **Validates: Requirements 1.2**
-  - [x] 2.4 Write property test — Property 3: 24-hour cooldown after rejection
-    - **Property 3: 24-hour cooldown after rejection**
+- [-] 2. Implement `getStudentHolds` correctness and status engine
+  - [-] 2.1 Verify the status computation in `getStudentHolds` returns correct shape
+    - Confirm response includes `isFullyCleared`, `activeHoldsCount`, `status`, `message`, and the full `holds` array with all required per-hold fields (holdType, severity, reason, departmentName, placedByName, expectedResolutionDate, resolvedAt, resolutionNote)
+    - _Requirements: 5.1, 5.2_
+  - [ ]* 2.2 Write property test — Property 1: Default cleared — no holds means fully cleared
+    - **Property 1: isFullyCleared === (activeHoldsCount === 0) for all counts**
+    - **Validates: Requirements 1.2, 1.3**
+  - [ ]* 2.3 Write property test — Property 2: Hold detection — active hold triggers CLEARANCE_HOLDS_DETECTED
+    - **Property 2: Any student with activeHoldsCount > 0 has isFullyCleared = false**
     - **Validates: Requirements 1.3**
-  - [x] 2.5 Write property test — Property 4: Laptop block propagation
-    - **Property 4: Laptop block propagation**
-    - **Validates: Requirements 1.4**
 
-- [x] 3. Implement `getStatus` — GET /api/clearance/status/:studentId
-  - [x] 3.1 Write the controller function
-    - Fetch most recent active ClearanceRequest with all approvals and department names
-    - Compute `progressPercentage` using the SQL formula from the design
-    - Fetch last 3 CLEARED requests for the `history` array
-    - Enforce student ownership (STUDENT role can only view own studentId)
-    - Return 404 if no active request found
-    - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5_
-  - [x] 3.2 Write property test — Property 9: progressPercentage bounds
-    - **Property 9: progressPercentage bounds**
-    - **Validates: Requirements 2.1**
+- [ ] 3. Implement place-hold and remove-hold round trip
+  - [ ] 3.1 Verify `placeHold` sets `isActive = true` and emits WebSocket update
+    - Confirm hold record is inserted with `isActive = true`; confirm `emitHoldUpdate` is called after commit
+    - _Requirements: 3.1, 3.6, 9.1_
+  - [ ] 3.2 Verify `removeHold` sets `isActive = false`, records `resolvedAt`/`resolvedById`, and emits WebSocket update
+    - Confirm `isActive = false`, `resolvedAt = NOW()`, `resolvedById` is set; confirm 409 if already resolved
+    - _Requirements: 4.1, 4.6, 9.2_
+  - [ ]* 3.3 Write property test — Property 3: Place then remove hold is a round trip
+    - **Property 3: Place a hold then remove it; student returns to FULLY_CLEARED**
+    - **Validates: Requirements 1.4, 4.2**
+  - [ ]* 3.4 Write property test — Property 5: Remove hold idempotent guard
+    - **Property 5: Calling remove on an already-resolved hold returns HTTP 409**
+    - **Validates: Requirements 4.6**
 
-- [x] 4. Implement `getDepartmentQueue` — GET /api/clearance/department/:deptId/queue
-  - [x] 4.1 Write the controller function
-    - Verify department exists and is active → 404 if not
-    - Verify officer is assigned to department or is ADMIN → 403 if not
-    - Apply optional filters: `status`, `dateFrom`, `dateTo`, `search` (student name or id)
-    - Return paginated results (default page=1, pageSize=20) ordered by `requestedAt` ASC
-    - Include student name, student id, department name, and overall request status per row
-    - Return pagination metadata: `total`, `page`, `pageSize`, `totalPages`
-    - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
+- [ ] 4. Checkpoint — Ensure all tests pass, ask the user if questions arise.
 
-- [x] 5. Implement `approveRequest` — POST /api/clearance/approve/:approvalId
-  - [x] 5.1 Write the controller function
-    - Fetch ClearanceApproval; return 404 if not found
-    - Return 409 if status is already APPROVED or REJECTED
-    - Verify officer is assigned to the approval's department or is ADMIN → 403
-    - Set status to APPROVED, approverId, actedAt in a transaction
-    - Re-evaluate parent ClearanceRequest status (CLEARED or PARTIALLY_CLEARED)
-    - Insert ClearanceAuditLog with action `DEPARTMENT_APPROVED`
-    - Insert Notification of type `CLEARANCE_APPROVED` for the student
-    - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7_
-  - [x] 5.2 Write property test — Property 5: Approval status transition to CLEARED
-    - **Property 5: Approval status transition to CLEARED**
-    - **Validates: Requirements 4.2**
-  - [x] 5.3 Write property test — Property 6: Approval status transition to PARTIALLY_CLEARED
-    - **Property 6: Approval status transition to PARTIALLY_CLEARED**
-    - **Validates: Requirements 4.3**
-  - [x] 5.4 Write property test — Property 8: Idempotent guard on already-acted approvals
-    - **Property 8: Idempotent guard on already-acted approvals**
-    - **Validates: Requirements 4.6, 5.6**
-
-- [x] 6. Implement `rejectRequest` — POST /api/clearance/reject/:approvalId
-  - [x] 6.1 Write the controller function
-    - Validate `comment` is present and non-blank → 400 if not
-    - Fetch ClearanceApproval; return 404 if not found
-    - Return 409 if status is already APPROVED or REJECTED
-    - Verify officer is assigned to the approval's department or is ADMIN → 403
-    - Set status to REJECTED, approverId, actedAt, comment in a transaction
-    - Update parent ClearanceRequest status to REJECTED
-    - Insert ClearanceAuditLog with action `DEPARTMENT_REJECTED` and comment in meta
-    - Insert Notification of type `CLEARANCE_REJECTED` for the student with reason
-    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7_
-  - [x] 6.2 Write property test — Property 7: Rejection requires non-blank comment
-    - **Property 7: Rejection requires non-blank comment**
-    - **Validates: Requirements 5.2**
-
-- [x] 7. Checkpoint — Ensure all tests pass, ask the user if questions arise.
-
-- [x] 8. Implement `resetRequest` — POST /api/clearance/reset/:requestId
-  - [x] 8.1 Write the controller function
-    - Fetch ClearanceRequest; return 400 if not found or status is not REJECTED
-    - Set all REJECTED ClearanceApproval records back to PENDING in a transaction
-    - Re-run laptop security check; clear `blocked` and `blockedByLaptopId` if no blocked laptops remain
-    - Recompute and update ClearanceRequest status (PENDING or PARTIALLY_CLEARED)
-    - Insert ClearanceAuditLog with action `REQUEST_RESET`
-    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5_
-  - [x] 8.2 Write property test — Property 10: Reset restores rejected approvals to PENDING
-    - **Property 10: Reset restores rejected approvals to PENDING**
-    - **Validates: Requirements 6.1**
-
-- [x] 9. Implement department management endpoints (Admin)
-  - [x] 9.1 Implement `listDepartments` — GET /api/clearance/departments
-    - Return all ClearanceDepartment records ordered by `orderIndex` ASC
-    - _Requirements: 7.2_
-  - [x] 9.2 Implement `createDepartment` — POST /api/clearance/departments
-    - Validate `code` and `name` are present; insert new ClearanceDepartment
-    - Return 201 with the created record
-    - _Requirements: 7.1_
-  - [x] 9.3 Implement `updateDepartment` — PATCH /api/clearance/departments/:deptId
-    - Build dynamic SET clause for provided fields (`name`, `description`, `isActive`, `orderIndex`)
-    - Return updated record; 404 if not found
+- [ ] 5. Fix `getActiveHolds` severity ordering and pagination
+  - [ ] 5.1 Ensure the ORDER BY clause sorts CRITICAL → HIGH → MEDIUM → LOW
+    - Verify the CASE expression for severity ordering is correct in the SQL query
     - _Requirements: 7.3_
-  - [x] 9.4 Implement `assignOfficer` — POST /api/clearance/departments/:deptId/assign
-    - Insert DepartmentAssignment; return 409 on duplicate
+  - [ ] 5.2 Return pagination metadata `total`, `page`, `pageSize`, `totalPages` in the response
     - _Requirements: 7.4_
-  - [x] 9.5 Implement `unassignOfficer` — DELETE /api/clearance/departments/:deptId/assign/:userId
-    - Delete DepartmentAssignment; return 404 if not found
-    - _Requirements: 7.5_
+  - [ ]* 5.3 Write property test — Property 7: Active holds list ordering by severity
+    - **Property 7: All returned holds are ordered by severity descending (CRITICAL first)**
+    - **Validates: Requirements 7.3**
 
-- [x] 10. Implement `getAnalytics` — GET /api/clearance/analytics
-  - Aggregate ClearanceRequest counts grouped by status
-  - Compute per-department metrics: total processed, average action time in hours, rejection count
-  - Apply optional `dateFrom` / `dateTo` filters on `requestedAt`
-  - _Requirements: 8.1, 8.2, 8.3, 8.4_
+- [ ] 6. Verify WebSocket payload shape
+  - [ ] 6.1 Confirm `emitHoldUpdate` emits payload with all required fields
+    - Payload must include: `studentId`, `activeHolds` (integer), `isFullyCleared` (boolean), `status` (string), `message` (string)
+    - _Requirements: 9.3_
+  - [ ]* 6.2 Write property test — Property 8: WebSocket payload completeness
+    - **Property 8: Every emitted clearance-update payload contains all 5 required fields**
+    - **Validates: Requirements 9.3**
 
-- [x] 11. Final Checkpoint — Ensure all tests pass, ask the user if questions arise.
+- [ ] 7. Update `DashboardAnalytics` component to show correct 4 stats
+  - Display: 🟢 Fully Cleared Students, 🔴 Active Holds, ⚠ High Severity Holds, 📈 Holds Created Today
+  - Remove any references to "Approved" or "Pending" approval counts
+  - _Requirements: 2.2, 10.4_
+
+- [ ] 8. Update `StudentDetailDrawer` to remove Approve button and show holds
+  - Remove any Approve button from the drawer
+  - Display the student's active holds list with hold type, severity, reason, and department name
+  - _Requirements: 10.1, 10.2_
+
+- [ ] 9. Wire up holds routes in Express app
+  - Confirm `holds.routes.js` is imported and mounted as `app.use('/api/holds', holdsRoutes)` in `backend/src/index.js`
+  - Confirm all 5 routes are registered with correct `protect` and `allowRoles` middleware
+  - _Requirements: 8.1, 8.2, 8.3_
+
+- [ ] 10. Final Checkpoint — Ensure all tests pass, ask the user if questions arise.

@@ -5,7 +5,11 @@ import GuardDashboard from './GuardDashboard'
 
 // ── Mock AuthContext ──────────────────────────────────────────────────────────
 vi.mock('../context/AuthContext', () => ({
-  useAuth: () => ({ user: { name: 'Guard One', role: 'GUARD' }, logout: vi.fn() }),
+  useAuth: () => ({ user: { name: 'Guard One', role: 'GUARD', email: 'guard@test.local' }, logout: vi.fn() }),
+}))
+
+vi.mock('../context/SocketContext', () => ({
+  useSocket: () => ({ socket: null, isConnected: false }),
 }))
 
 // ── Mock gate API ─────────────────────────────────────────────────────────────
@@ -16,6 +20,8 @@ vi.mock('../api/gate', () => ({
   logExit: vi.fn(),
   blockLaptop: vi.fn(),
   fetchLogs: vi.fn().mockResolvedValue({ data: [] }),
+  fetchTodayStats: vi.fn().mockResolvedValue({ data: { clearedStudentsToday: 0, activeClearanceHolds: 0, laptopsVerifiedToday: 0, securityAlerts: 0, scansToday: 0 } }),
+  fetchNotifications: vi.fn().mockResolvedValue({ data: [] }),
   registerGuest: vi.fn(),
   guestEntry: vi.fn(),
   guestExit: vi.fn(),
@@ -57,14 +63,15 @@ describe('GuardDashboard', () => {
   })
 
   // ── Requirement 3.1 ──────────────────────────────────────────────────────
-  it('renders search input on mount', () => {
+  it('renders SOC shell on mount', () => {
     renderDashboard()
-    expect(screen.getByPlaceholderText(/e\.g\. 48271935/i)).toBeInTheDocument()
+    expect(screen.getByText('Security Verification Center')).toBeInTheDocument()
+    expect(screen.getByText('AASTU Digital')).toBeInTheDocument()
   })
 
-  it('renders Scan QR button on mount', () => {
+  it('renders search in top navigation', () => {
     renderDashboard()
-    expect(screen.getByText(/scan qr/i)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/Student ID, QR Code, Serial Number/i)).toBeInTheDocument()
   })
 
   // ── Requirement 3.6 ──────────────────────────────────────────────────────

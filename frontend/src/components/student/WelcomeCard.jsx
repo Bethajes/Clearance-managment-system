@@ -2,6 +2,8 @@ import { buildPhotoUrl } from '../../utils/photoUrl'
 import { BadgeCheck, GraduationCap, Calendar, User as UserIcon } from 'lucide-react'
 
 export default function WelcomeCard({ user, clearance, onNavigate }) {
+  const photo = user?.photo || clearance?.photo
+
   const getClearanceStatusColor = (status) => {
     switch (status) {
       case 'CLEARED': return 'bg-emerald-100 text-emerald-700 border-emerald-200'
@@ -20,9 +22,9 @@ export default function WelcomeCard({ user, clearance, onNavigate }) {
       <div className="p-8 flex flex-col md:flex-row items-center gap-8 relative z-10">
         {/* Profile Image */}
         <div className="relative">
-          {user?.photo ? (
+          {photo ? (
             <img 
-              src={buildPhotoUrl(user.photo)} 
+              src={buildPhotoUrl(photo)} 
               alt={user.name} 
               className="w-32 h-32 rounded-3xl object-cover shadow-xl ring-4 ring-white" 
             />

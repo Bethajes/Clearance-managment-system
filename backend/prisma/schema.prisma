@@ -65,6 +65,32 @@ enum DepartmentApprovalStatus {
   SKIPPED
 }
 
+// Hold severity for exception-based clearance
+enum HoldSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// Hold type for exception-based clearance
+enum HoldType {
+  UNRETURNED_BOOK
+  UNPAID_FEE
+  MISSING_DOCUMENT
+  EQUIPMENT_NOT_RETURNED
+  PROPERTY_DAMAGE
+  ACADEMIC_ISSUE
+  ICT_ASSET_ISSUE
+  OTHER
+}
+
+// Resolution workflow status for active holds
+enum HoldResolutionStatus {
+  NONE
+  PENDING_APPROVAL
+}
+
 // Library record status
 enum LibraryRecordStatus {
   ACTIVE
@@ -165,6 +191,8 @@ model User {
   departmentAssignments DepartmentAssignment[]
   clearanceApprovals    ClearanceApproval[]
   clearanceAuditLogs    ClearanceAuditLog[]
+  holdsPlaced           ClearanceHold[]        @relation("HoldsPlacedBy")
+  holdsResolved         ClearanceHold[]        @relation("HoldsResolvedBy")
 
   // Auto-verification relations
   dormitoryInspections  DormitoryInspection[]
@@ -195,6 +223,7 @@ model Student {
 
   // Clearance relations
   clearanceRequests ClearanceRequest[]
+  holds             ClearanceHold[]
 
   // Auto-verification relations
   libraryRecords        LibraryRecord[]
@@ -339,6 +368,7 @@ model ClearanceDepartment {
 
   assignments DepartmentAssignment[]
   approvals   ClearanceApproval[]
+  holds       ClearanceHold[]
 
   createdAt DateTime @default(now())
 
@@ -429,6 +459,70 @@ model ClearanceAuditLog {
 
   @@index([requestId, createdAt])
   @@map("clearance_audit_logs")
+}
+
+// Exception-based clearance holds — offices only act when there is an issue
+model ClearanceHold {
+  id           String      @id @default(uuid())
+  studentId    String
+  student      Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   ClearanceDepartment @relation(fields: [departmentId], references: [id])
+  placedById   String
+  placedBy     User        @relation("HoldsPlacedBy", fields: [placedById], references: [id])
+
+  holdType     HoldType    @default(OTHER)
+  severity     HoldSeverity @default(MEDIUM)
+  reason       String
+  expectedResolutionDate DateTime?
+
+  isActive     Boolean     @default(true)
+  resolvedAt   DateTime?
+  resolvedById String?
+  resolvedBy   User?       @relation("HoldsResolvedBy", fields: [resolvedById], references: [id])
+  resolutionNote String?
+  resolutionStatus HoldResolutionStatus @default(NONE)
+  resolutionSubmittedAt DateTime?
+  internalNotes  String?
+  evidenceUrl    String?
+
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([studentId, isActive])
+  @@index([departmentId, isActive])
+  @@index([createdAt])
+  @@map("clearance_holds")
+}
+
+model HoldAuditLog {
+  id             String   @id @default(uuid())
+  studentId      String
+  departmentId   String?
+  holdId         String?
+  performedById  String
+  action         String
+  reason         String?
+  previousStatus String?
+  newStatus      String?
+  ipAddress      String?
+  meta           Json?
+  createdAt      DateTime @default(now())
+
+  @@index([studentId, createdAt])
+  @@map("hold_audit_logs")
+}
+
+model OfficerStudentNote {
+  id           String   @id @default(uuid())
+  studentId    String
+  departmentId String
+  authorId     String
+  note         String
+  createdAt    DateTime @default(now())
+
+  @@index([studentId, createdAt])
+  @@map("officer_student_notes")
 }
 
 model BulkClearanceJob {

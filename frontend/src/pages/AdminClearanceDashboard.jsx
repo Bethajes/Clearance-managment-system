@@ -138,9 +138,9 @@ function FiltersBar({ filters, onChange, departments }) {
           className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-300"
         >
           <option value="">All Statuses</option>
-          <option value="PENDING">Pending</option>
+          <option value="CLEARED">🟢 Fully Cleared</option>
+          <option value="PENDING">🔴 Pending</option>
           <option value="PARTIALLY_CLEARED">In Progress</option>
-          <option value="CLEARED">Cleared</option>
           <option value="REJECTED">Rejected</option>
           <option value="BLOCKED">Blocked</option>
         </select>
@@ -861,23 +861,23 @@ export default function AdminClearanceDashboard() {
         {/* Stat Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <StatCard
-            icon="📋" label="Total Requests" value={loadingAnalytics ? '…' : totalRequests}
-            color="blue"
-            onClick={() => handleStatClick('')}
-            active={activeStatFilter === ''}
+            icon="🟢" label="Fully Cleared Students" value={loadingAnalytics ? '…' : completed}
+            color="green"
+            onClick={() => handleStatClick('CLEARED')}
+            active={activeStatFilter === 'CLEARED'}
           />
           <StatCard
-            icon="⏳" label="Pending / In Progress" value={loadingAnalytics ? '…' : pending}
+            icon="🔴" label="Pending / In Progress" value={loadingAnalytics ? '…' : pending}
             sub={`${sc.PENDING || 0} pending · ${sc.PARTIALLY_CLEARED || 0} in progress`}
             color="yellow"
             onClick={() => handleStatClick('PENDING')}
             active={activeStatFilter === 'PENDING'}
           />
           <StatCard
-            icon="✅" label="Completed" value={loadingAnalytics ? '…' : completed}
-            color="green"
-            onClick={() => handleStatClick('CLEARED')}
-            active={activeStatFilter === 'CLEARED'}
+            icon="📋" label="Total Requests" value={loadingAnalytics ? '…' : totalRequests}
+            color="blue"
+            onClick={() => handleStatClick('')}
+            active={activeStatFilter === ''}
           />
           <StatCard
             icon="⚠️" label="Delayed (3+ days)" value={loadingRequests ? '…' : delayed}

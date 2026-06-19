@@ -16,7 +16,9 @@ export function isInstitutionalEmail(email) {
     return true
   }
 
-  return lowerEmail.endsWith('@aastu.edu.et')
+  return lowerEmail.endsWith('@aastu.edu.et') || 
+         lowerEmail.endsWith('@aastustudent.edu.et') || 
+         lowerEmail.endsWith('@aastustudents.edu.et')
 }
 
 /**

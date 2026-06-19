@@ -15,22 +15,26 @@ const DEPT_ICONS = {
 
 function clearanceStatusStyle(status) {
   switch (status) {
+    case 'FULLY_CLEARED':
     case 'CLEARED':           return { backgroundColor: '#e6ffed', color: '#2e7d32' }
-    case 'PARTIALLY_CLEARED': return { backgroundColor: '#e8f0fe', color: '#0033A0' }
+    case 'CLEARANCE_HOLDS_DETECTED':
+    case 'PARTIALLY_CLEARED': return { backgroundColor: '#fff0f0', color: '#c62828' }
     case 'REJECTED':          return { backgroundColor: '#fff0f0', color: '#c62828' }
     case 'BLOCKED':           return { backgroundColor: '#fff3e0', color: '#e65100' }
-    default:                  return { backgroundColor: '#fff8e1', color: '#e65100' }
+    default:                  return { backgroundColor: '#e6ffed', color: '#2e7d32' }
   }
 }
 
 function clearanceStatusLabel(status) {
   switch (status) {
+    case 'FULLY_CLEARED':           return '🟢 Fully Cleared'
+    case 'CLEARANCE_HOLDS_DETECTED': return '🔴 Holds Detected'
     case 'CLEARED':           return '✅ Cleared'
     case 'PARTIALLY_CLEARED': return '🔄 In Progress'
     case 'REJECTED':          return '❌ Rejected'
     case 'BLOCKED':           return '🚫 Blocked'
     case 'PENDING':           return '⏳ Pending'
-    default:                  return status
+    default:                  return '🟢 Fully Cleared'
   }
 }
 
@@ -85,7 +89,6 @@ export default function StudentDashboard() {
   const [clearanceLoading, setClearanceLoading] = useState(true)
   const [clearanceError, setClearanceError] = useState('')
   const [clearanceSuccess, setClearanceSuccess] = useState('')
-  const [initiating, setInitiating] = useState(false)
 
   useEffect(() => { fetchLaptops() }, [])
 
@@ -105,7 +108,7 @@ export default function StudentDashboard() {
     setClearanceError('')
     try {
       const res = await API.get(`/clearance/status/${studentId}`)
-      setClearance(res.data.clearanceRequest ?? res.data)
+      setClearance(res.data.request ?? res.data)
       setClearanceHistory(res.data.history ?? [])
     } catch (err) {
       if (err.response?.status === 404) {
@@ -125,6 +128,10 @@ export default function StudentDashboard() {
     if (!socket || !user?.studentId) return
 
     socket.emit('clearance:subscribe', { studentId: user.studentId })
+
+    socket.on('clearance-update', (data) => {
+      if (data.studentId === user.studentId) fetchClearance()
+    })
 
     socket.on('verification:started', () => {
       setClearanceSuccess('Verification process started...')
@@ -151,27 +158,13 @@ export default function StudentDashboard() {
 
     return () => {
       socket.emit('clearance:unsubscribe', { studentId: user.studentId })
+      socket.off('clearance-update')
       socket.off('verification:started')
       socket.off('verification:status-changed')
       socket.off('verification:completed')
       socket.off('notification:new')
     }
   }, [socket, user?.studentId, fetchClearance])
-
-  const handleInitiateClearance = async () => {
-    setInitiating(true)
-    setClearanceError('')
-    setClearanceSuccess('')
-    try {
-      await API.post('/clearance/initiate')
-      setClearanceSuccess('Clearance request submitted successfully.')
-      fetchClearance()
-    } catch (err) {
-      setClearanceError(err.response?.data?.message || 'Failed to initiate clearance request.')
-    } finally {
-      setInitiating(false)
-    }
-  }
 
   const handleRegister = async (e) => {
     e.preventDefault()
@@ -449,32 +442,22 @@ export default function StudentDashboard() {
                     <span style={{ ...styles.badge, ...clearanceStatusStyle(clearance.status) }}>
                       {clearanceStatusLabel(clearance.status)}
                     </span>
-                    {clearance.blocked && (
-                      <span style={{ ...styles.badge, backgroundColor: '#fff3e0', color: '#e65100', marginLeft: '8px' }}>
-                        🚫 Laptop Blocked
+                    {clearance.activeHoldsCount > 0 && (
+                      <span style={{ ...styles.badge, backgroundColor: '#fff0f0', color: '#c62828', marginLeft: '8px' }}>
+                        🔴 {clearance.activeHoldsCount} Active Hold{clearance.activeHoldsCount !== 1 ? 's' : ''}
                       </span>
                     )}
                   </div>
                   <span style={styles.clearanceMeta}>
-                    {clearance.requestType}{clearance.academicYear ? ` · ${clearance.academicYear}` : ''}
+                    Exception-based clearance · {clearance.academicYear || '2025/2026'}
                   </span>
                 </div>
 
-                {/* Progress bar */}
-                <div style={styles.progressWrap}>
-                  <div style={styles.progressLabelRow}>
-                    <span style={styles.progressLabel}>Progress</span>
-                    <span style={styles.progressPct}>{clearance.progressPercentage ?? 0}%</span>
-                  </div>
-                  <div style={styles.progressTrack}>
-                    <div style={{
-                      ...styles.progressFill,
-                      width: `${clearance.progressPercentage ?? 0}%`,
-                      backgroundColor: (clearance.progressPercentage ?? 0) === 100 ? '#4caf50'
-                        : (clearance.progressPercentage ?? 0) > 50 ? '#0033A0' : '#ffc107',
-                    }} />
-                  </div>
-                </div>
+                <p style={{ fontSize: '14px', color: '#555', margin: '12px 0 16px' }}>
+                  {clearance.message || (clearance.isFullyCleared
+                    ? 'Student has no pending obligations.'
+                    : 'Student has unresolved obligations and cannot receive final clearance.')}
+                </p>
 
                 {/* Department approvals */}
                 {(clearance.approvals ?? []).length > 0 && (
@@ -483,7 +466,7 @@ export default function StudentDashboard() {
                       const code = approval.departmentCode || approval.department_code || ''
                       const name = approval.departmentName || approval.department_name || code
                       return (
-                        <div key={approval.id} style={{
+                        <div key={approval.departmentId || code} style={{
                           ...styles.deptCard,
                           borderColor: approval.status === 'APPROVED' ? '#a5d6a7'
                             : approval.status === 'HOLD' ? '#ffcc80'
@@ -529,10 +512,7 @@ export default function StudentDashboard() {
               </div>
             ) : (
               <div style={{ textAlign: 'center', padding: '24px 0' }}>
-                <p style={styles.empty}>No active clearance request.</p>
-                <button style={styles.button} onClick={handleInitiateClearance} disabled={initiating}>
-                  {initiating ? 'Submitting…' : '+ Initiate Clearance Request'}
-                </button>
+                <p style={styles.empty}>🟢 You are fully cleared by default. No action required.</p>
               </div>
             )}
           </div>

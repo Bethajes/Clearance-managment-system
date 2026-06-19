@@ -8,6 +8,7 @@ export const lookupLaptop = (query) => {
   const params = new URLSearchParams()
   if (query.code) params.append('code', query.code)
   if (query.studentId) params.append('studentId', query.studentId)
+  if (query.serialNumber) params.append('serialNumber', query.serialNumber)
   if (query.guestName) params.append('guestName', query.guestName)
   return API.get(`/gate/lookup?${params.toString()}`)
 }
@@ -23,6 +24,9 @@ export const logExit = (id) => API.post(`/gate/exit/${id}`)
 
 /** Block a laptop (sets status → BLOCKED). Optionally include a reason. */
 export const blockLaptop = (id, reason) => API.post(`/gate/block/${id}`, { reason: reason || '' })
+
+/** Fetch guard dashboard summary stats for today. */
+export const fetchTodayStats = () => API.get('/gate/stats/today')
 
 /** Fetch all gate log records ordered by timestamp descending. */
 export const fetchLogs = () => API.get('/gate/logs')

@@ -6,7 +6,7 @@ import AASTULogo from '../components/AASTULogo'
 import AuthPageLayout from '../components/AuthPageLayout'
 import { buildPhotoUrl } from '../utils/photoUrl'
 
-const INSTITUTIONAL_EMAIL_RE = /^[a-zA-Z]+\.[a-zA-Z]+@aastustudents?\.edu\.et$/
+const INSTITUTIONAL_EMAIL_RE = /^[a-zA-Z0-9._%+-]+@aastustudents?\.edu\.et$/
 
 const isEmailValid = (email) => {
   if (!email) return false

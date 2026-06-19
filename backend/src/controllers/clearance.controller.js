@@ -22,6 +22,7 @@ import {
 } from '../services/reVerification.pool.js'
 import { queryVerificationAuditLogs } from '../services/verificationAudit.service.js'
 import { applyManualOverrideViaPool } from '../services/overrideVerification.service.js'
+import { getIo } from '../lib/websocket.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const CERTIFICATES_DIR = path.join(__dirname, '../../uploads/certificates')
@@ -29,6 +30,33 @@ const CERTIFICATES_DIR = path.join(__dirname, '../../uploads/certificates')
 // Cache for department queues (TTL: 30 seconds to keep it relatively fresh)
 // Requirements: Property 25
 const queueCache = new NodeCache({ stdTTL: 30, checkperiod: 60 })
+
+// Helper to emit real-time clearance updates to guards and students
+const emitClearanceUpdate = async (studentId) => {
+  const io = getIo()
+  if (!io) return
+
+  try {
+    const dashboard = await buildStudentDashboard(studentId)
+    if (dashboard) {
+      const payload = {
+        studentId,
+        studentName: dashboard.request.studentName || studentId,
+        isFullyCleared: dashboard.request.isFullyCleared,
+        blockingDepts: dashboard.request.blockingDepartments,
+        status: dashboard.request.status,
+      }
+      
+      // Emit to the specific student
+      io.to(`clearance:${studentId}`).emit('clearance-update', payload)
+      
+      // Emit to guards/admins for the dashboard notification
+      io.emit('clearance-update', payload)
+    }
+  } catch (err) {
+    console.error('FAILED TO EMIT CLEARANCE UPDATE:', err)
+  }
+}
 
 // ─── initiateRequest — POST /api/clearance/initiate ──────────────────────────
 // Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7
@@ -212,7 +240,7 @@ export const getStatus = async (req, res) => {
 
     const dashboard = await buildStudentDashboard(studentId)
     if (!dashboard) {
-      return res.status(404).json({ message: 'No active clearance request found for this student' })
+      return res.status(404).json({ message: 'Student record not found' })
     }
 
     res.json(dashboard)
@@ -625,6 +653,9 @@ export const approveRequest = async (req, res) => {
       }
     }
 
+    // Trigger real-time sync
+    emitClearanceUpdate(approval.studentId)
+
     res.json({
       message: 'Clearance approval approved successfully',
       requestStatus: newRequestStatus,
@@ -738,6 +769,9 @@ export const holdRequest = async (req, res) => {
     )
 
     await client.query('COMMIT')
+
+    // Trigger real-time sync
+    emitClearanceUpdate(approval.studentId)
 
     res.json({
       message: 'Clearance approval put on hold successfully',
@@ -856,6 +890,9 @@ export const rejectRequest = async (req, res) => {
     )
 
     await client.query('COMMIT')
+
+    // Trigger real-time sync
+    emitClearanceUpdate(approval.studentId)
 
     const aggregatedRes = await pool.query(
       `SELECT ca.*, cd.name AS department_name, cd.code AS department_code

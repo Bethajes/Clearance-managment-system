@@ -80,7 +80,7 @@ export default function DashboardHome() {
       ])
       setLaptops(laptopsRes.data)
       if (clearanceRes.data) {
-        setClearance(clearanceRes.data.clearanceRequest ?? clearanceRes.data)
+        setClearance(clearanceRes.data.request ?? clearanceRes.data)
       }
     } catch (err) {
       console.error('Failed to fetch dashboard data:', err)
@@ -98,21 +98,11 @@ export default function DashboardHome() {
 
     socket.emit('clearance:subscribe', { studentId: user.studentId })
 
-    socket.on('verification:status-changed', (data) => {
-      setClearance(prev => {
-        if (!prev || prev.id !== data.requestId) return prev
-        const updatedApprovals = (prev.approvals ?? []).map(a =>
-          a.id === data.approvalId ? { ...a, status: data.status, verificationStatus: data.verificationStatus } : a
-        )
-        // Recalculate progress percentage if needed or refetch
-        fetchData()
-        return { ...prev, approvals: updatedApprovals }
-      })
+    socket.on('clearance-update', (data) => {
+      if (data.studentId === user.studentId) fetchData()
     })
-
-    socket.on('verification:completed', () => {
-      fetchData()
-    })
+    socket.on('verification:status-changed', () => fetchData())
+    socket.on('verification:completed', () => fetchData())
 
     socket.on('notification:new', (data) => {
       // Could add to a local notification state here
@@ -121,20 +111,15 @@ export default function DashboardHome() {
 
     return () => {
       socket.emit('clearance:unsubscribe', { studentId: user.studentId })
+      socket.off('clearance-update')
       socket.off('verification:status-changed')
       socket.off('verification:completed')
       socket.off('notification:new')
     }
   }, [socket, user?.studentId, fetchData])
 
-  const handleInitiateClearance = async () => {
-    try {
-      await API.post('/clearance/initiate')
-      fetchData()
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to initiate clearance request.')
-    }
-  }
+  const isFullyCleared = clearance?.isFullyCleared ?? clearance?.status === 'FULLY_CLEARED'
+  const activeHoldCount = clearance?.activeHoldsCount ?? (clearance?.approvals || []).filter(a => a.status === 'HOLD').length
 
   if (loading) {
     return (
@@ -185,18 +170,18 @@ export default function DashboardHome() {
         </div>
         <div onClick={() => navigate('/student/clearance')} className="cursor-pointer">
           <StatCard 
-            title="Clearance Progress" 
-            value={`${clearance?.progressPercentage || 0}%`} 
-            subtext="Completed" 
+            title="Clearance Status" 
+            value={isFullyCleared ? 'Cleared' : `${activeHoldCount} Hold${activeHoldCount !== 1 ? 's' : ''}`} 
+            subtext={isFullyCleared ? 'No obligations' : 'Action required'} 
             icon={GraduationCap} 
             color="indigo" 
           />
         </div>
         <div onClick={() => navigate('/student/clearance')} className="cursor-pointer">
           <StatCard 
-            title="Pending Holds" 
-            value={(clearance?.approvals || []).filter(a => a.status === 'HOLD').length} 
-            subtext="Action required" 
+            title="Active Holds" 
+            value={activeHoldCount} 
+            subtext="Unresolved obligations" 
             icon={AlertCircle} 
             color="gold" 
           />
@@ -230,47 +215,55 @@ export default function DashboardHome() {
             {clearance ? (
               <div className="space-y-6">
                 <div className="bg-white p-8 rounded-3xl border border-gray-100 shadow-sm flex flex-col md:flex-row items-center gap-8">
-                  <CircularProgress percentage={clearance?.progressPercentage || 0} />
+                  <CircularProgress percentage={clearance?.progressPercentage || (isFullyCleared ? 100 : 0)} />
                   <div className="flex-1 text-center md:text-left">
-                    <h3 className="text-lg font-bold text-gray-800 mb-1">Clearance in Progress</h3>
-                    <p className="text-sm text-gray-500 mb-4">You have completed {clearance?.progressPercentage || 0}% of your clearance. Please visit the offices on hold.</p>
+                    <h3 className="text-lg font-bold text-gray-800 mb-1">
+                      {isFullyCleared ? '🟢 Fully Cleared' : '🔴 Clearance Holds Detected'}
+                    </h3>
+                    <p className="text-sm text-gray-500 mb-4">
+                      {isFullyCleared
+                        ? 'You have no pending obligations. Every office has cleared you by default.'
+                        : `You have ${activeHoldCount} active hold${activeHoldCount !== 1 ? 's' : ''}. Visit the offices below to resolve them.`}
+                    </p>
                     <div className="flex flex-wrap justify-center md:justify-start gap-3">
                       <span className="px-3 py-1 bg-emerald-50 text-emerald-600 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
-                        <CheckCircle2 size={12} /> {(clearance?.approvals || []).filter(a => a.status === 'APPROVED').length} Approved
+                        <CheckCircle2 size={12} /> {(clearance?.approvals || []).filter(a => a.status === 'APPROVED').length} Cleared
                       </span>
-                      <span className="px-3 py-1 bg-amber-50 text-amber-600 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
-                        <Clock size={12} /> {(clearance?.approvals || []).filter(a => a.status === 'HOLD').length} On Hold
-                      </span>
+                      {activeHoldCount > 0 && (
+                        <span className="px-3 py-1 bg-rose-50 text-rose-600 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                          <AlertCircle size={12} /> {activeHoldCount} On Hold
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button 
                     onClick={() => navigate('/student/clearance')}
                     className="px-6 py-2.5 border-2 border-aastu-blue text-aastu-blue rounded-xl font-bold text-sm hover:bg-aastu-blue hover:text-white transition-all"
                   >
-                    View Office List
+                    View Details
                   </button>
                 </div>
                 <ClearanceTimeline approvals={clearance?.approvals || []} />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(clearance?.approvals || []).slice(0, 4).map(approval => (
-                    <OfficeCard key={approval.id} approval={approval} />
+                    <OfficeCard key={approval.departmentId || approval.departmentCode} approval={approval} />
                   ))}
                 </div>
               </div>
             ) : (
               <div className="bg-white p-12 rounded-3xl border border-dashed border-gray-200 text-center">
-                <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <GraduationCap className="text-gray-300" size={32} />
+                <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <CheckCircle2 className="text-emerald-600" size={32} />
                 </div>
-                <h3 className="text-lg font-bold text-gray-800 mb-2">No Active Clearance</h3>
+                <h3 className="text-lg font-bold text-gray-800 mb-2">Fully Cleared by Default</h3>
                 <p className="text-gray-500 text-sm max-w-xs mx-auto mb-6">
-                  You haven't initiated your academic clearance yet. Start the process for the current semester.
+                  You are cleared for all offices unless an issue is flagged. No action is required on your part.
                 </p>
                 <button 
-                  onClick={handleInitiateClearance}
+                  onClick={() => navigate('/student/clearance')}
                   className="px-8 py-3 bg-aastu-blue text-white rounded-xl font-bold shadow-lg shadow-aastu-blue/20 hover:bg-blue-700 transition-all"
                 >
-                  Initiate Clearance Request
+                  View Clearance Status
                 </button>
               </div>
             )}

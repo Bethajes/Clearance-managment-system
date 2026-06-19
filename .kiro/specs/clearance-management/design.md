@@ -1,189 +1,170 @@
-# Design Document — Clearance Management System
+# Design Document — Exception-Based Clearance Management System
 
 ## Overview
 
-The Clearance Management System is a set of Express.js REST API endpoints mounted at `/api/clearance`. It allows students to initiate and track academic clearance requests, department officers to process their approval queues, and admins to manage departments, reset requests, and view analytics. The implementation follows the existing project conventions: raw SQL via the `pool` from `backend/src/lib/db.js`, JWT auth via `protect` and `allowRoles` from `backend/src/middleware/auth.middleware.js`, and ES module syntax throughout.
+The Exception-Based Clearance Management System replaces the old approval-centric workflow with a default-cleared model. Every student begins as fully cleared. Offices only interact with the system when a real problem exists — by placing a hold. A student's ClearanceStatus is derived solely from the count of their active holds: zero holds = FULLY_CLEARED; one or more holds = CLEARANCE_HOLDS_DETECTED.
+
+The database schema already contains the `clearance_holds` table, `HoldType` enum, and `HoldSeverity` enum (added in migration `20260619000000`). The backend `holds.controller.js` and frontend components (`HoldModals`, `ClearanceQueueTable`, `OfficerClearanceQueue`, `OfficerActiveHolds`) are already partially implemented. This design governs what must be completed, corrected, and made consistent across the stack.
 
 ---
 
 ## Architecture
 
 ```
-frontend (React)
+Browser (React + Tailwind)
       │
+      │  REST + WebSocket (Socket.IO)
       ▼
-Express app (backend/src/index.js)
+Express app — backend/src/index.js
       │
-      ├── /api/clearance  ◄── clearance.routes.js
-      │         │
-      │         ▼
-      │   clearance.controller.js
-      │         │
-      │         ▼
-      │     pool (pg) ──► PostgreSQL
+      ├── /api/holds          ← holds.routes.js  ← holds.controller.js
+      ├── /api/clearance      ← clearance.routes.js (existing, untouched)
       │
-      └── existing routes (auth, laptops, gate, …)
+      └── pg pool ──► PostgreSQL (clearance_holds, clearance_departments, Student, Notification)
+
+WebSocket (Socket.IO)
+      └── emitHoldUpdate(studentId)
+            ├── io.to(`clearance:<studentId>`).emit('clearance-update', payload)
+            └── io.emit('clearance-update', payload)          ← guard dashboards
 ```
-
-All clearance logic lives in two new files:
-- `backend/src/routes/clearance.routes.js`
-- `backend/src/controllers/clearance.controller.js`
-
-The route file is registered in `backend/src/index.js` as `app.use('/api/clearance', clearanceRoutes)`.
 
 ---
 
 ## Components and Interfaces
 
-### Routes (`clearance.routes.js`)
+### Backend Routes (`holds.routes.js`)
 
-| Method | Path | Roles | Controller function |
-|--------|------|-------|---------------------|
-| POST | `/initiate` | STUDENT | `initiateRequest` |
-| GET | `/status/:studentId` | STUDENT, all Officers, ADMIN | `getStatus` |
-| GET | `/department/:deptId/queue` | all Officers, ADMIN | `getDepartmentQueue` |
-| POST | `/approve/:approvalId` | all Officers, ADMIN | `approveRequest` |
-| POST | `/reject/:approvalId` | all Officers, ADMIN | `rejectRequest` |
-| POST | `/reset/:requestId` | ADMIN | `resetRequest` |
-| GET | `/departments` | ADMIN | `listDepartments` |
-| POST | `/departments` | ADMIN | `createDepartment` |
-| PATCH | `/departments/:deptId` | ADMIN | `updateDepartment` |
-| POST | `/departments/:deptId/assign` | ADMIN | `assignOfficer` |
-| DELETE | `/departments/:deptId/assign/:userId` | ADMIN | `unassignOfficer` |
-| GET | `/analytics` | ADMIN | `getAnalytics` |
+| Method | Path | Roles | Controller |
+|--------|------|-------|------------|
+| GET | `/api/holds/student/:studentId` | STUDENT, all Officers, ADMIN, GUARD | `getStudentHolds` |
+| POST | `/api/holds` | all Officers, ADMIN | `placeHold` |
+| DELETE | `/api/holds/:holdId` | all Officers, ADMIN | `removeHold` |
+| GET | `/api/holds/department/:deptId` | all Officers, ADMIN | `getDepartmentHoldsQueue` |
+| GET | `/api/holds/active` | all Officers, ADMIN | `getActiveHolds` |
 
-Officer roles constant (used in `allowRoles`):
-```js
-const OFFICER_ROLES = [
-  'LIBRARY_OFFICER', 'FINANCE_OFFICER', 'DORM_OFFICER',
-  'REGISTRAR_OFFICER', 'DEPARTMENT_OFFICER', 'LAPTOP_SECURITY_OFFICER', 'ADMIN'
-]
-```
+### Backend Controller (`holds.controller.js`)
 
-### Controller (`clearance.controller.js`)
+Already implemented at `backend/src/controllers/holds.controller.js`. Changes needed:
 
-Each exported function follows the pattern:
-```js
-export const fnName = async (req, res) => {
-  const client = await pool.connect()  // for multi-step writes
-  try {
-    await client.query('BEGIN')
-    // ... SQL queries ...
-    await client.query('COMMIT')
-    res.json({ ... })
-  } catch (err) {
-    await client.query('ROLLBACK')
-    console.error('CLEARANCE ERROR:', err)
-    res.status(500).json({ message: 'Server error', error: err.message })
-  } finally {
-    client.release()
-  }
-}
-```
+1. `getDepartmentHoldsQueue` — ensure the `$idx` parameter interpolation for LIMIT/OFFSET is using `$` notation consistently (current code has a raw interpolation bug).
+2. `placeHold` — verify officer is assigned to the department before placing (currently missing).
+3. `getActiveHolds` — date filter range `Today` and `This Week` should be handled by accepting ISO date strings.
 
-Read-only endpoints use `pool.query` directly (no transaction needed).
+### Frontend Pages and Components
+
+| File | Status | Change |
+|------|--------|--------|
+| `OfficerClearanceQueue.jsx` | Done | No Approve button — correct |
+| `OfficerActiveHolds.jsx` | Done | Add `Status` column (officer name) |
+| `ClearanceQueueTable.jsx` | Done | Already shows Place Hold / Remove Hold |
+| `HoldModals.jsx` | Done | Matches spec fields exactly |
+| `DashboardAnalytics.jsx` | Needs update | Must show 4 stats: Fully Cleared, Active Holds, High Severity, Holds Today |
+| `StudentDetailDrawer.jsx` | Needs update | Show holds list, no Approve button |
+| `GuardDashboard.jsx` | Partially done | Already reads `/api/holds/student/:id` and shows recommendations |
 
 ---
 
 ## Data Models
 
-All tables already exist in the Prisma schema. The controller uses raw SQL with the quoted Prisma-generated table names.
+All tables exist in the database. Key tables used by this feature:
 
-### Key tables and columns used
+### `clearance_holds`
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | TEXT (UUID) | PK |
+| `studentId` | TEXT | FK → Student.id |
+| `departmentId` | TEXT | FK → clearance_departments.id |
+| `placedById` | TEXT | FK → User.id |
+| `holdType` | HoldType enum | UNRETURNED_BOOK \| UNPAID_FEE \| MISSING_DOCUMENT \| EQUIPMENT_NOT_RETURNED \| PROPERTY_DAMAGE \| ACADEMIC_ISSUE \| OTHER |
+| `severity` | HoldSeverity enum | LOW \| MEDIUM \| HIGH \| CRITICAL |
+| `reason` | TEXT | Non-blank required |
+| `expectedResolutionDate` | TIMESTAMP? | Optional |
+| `isActive` | BOOLEAN | true = active hold |
+| `resolvedAt` | TIMESTAMP? | Set when removed |
+| `resolvedById` | TEXT? | FK → User.id |
+| `resolutionNote` | TEXT? | Optional note on resolution |
+| `createdAt` | TIMESTAMP | Auto |
+| `updatedAt` | TIMESTAMP | Auto |
 
-**`clearance_requests`**
-- `id`, `studentId`, `requestedById`, `requestedAt`, `status`, `blocked`, `blockedByLaptopId`, `academicYear`, `semester`, `requestType`
-
-**`clearance_approvals`**
-- `id`, `requestId`, `departmentId`, `approverId`, `status`, `comment`, `actedAt`, `autoApproved`
-
-**`clearance_departments`**
-- `id`, `code`, `name`, `description`, `isActive`, `orderIndex`, `createdAt`
-
-**`department_assignments`**
-- `id`, `departmentId`, `userId`, `isApprover`, `assignedAt`
-
-**`clearance_audit_logs`**
-- `id`, `requestId`, `action`, `performedById`, `meta`, `createdAt`
-
-**`Notification`**
-- `id`, `type`, `title`, `body`, `isRead`, `createdAt`, `clearanceRequestId`, `studentId`
-
-### progressPercentage computation
+### ClearanceStatus computation (derived, not stored)
 
 ```sql
-ROUND(
-  100.0 * COUNT(*) FILTER (WHERE ca.status IN ('APPROVED','SKIPPED'))
-  / NULLIF(COUNT(*), 0)
-)
+-- Compute status for a given studentId
+SELECT
+  COUNT(*) FILTER (WHERE "isActive" = true) AS "activeHoldsCount"
+FROM clearance_holds
+WHERE "studentId" = $1
+-- If activeHoldsCount = 0 → FULLY_CLEARED
+-- If activeHoldsCount > 0 → CLEARANCE_HOLDS_DETECTED
+```
+
+### WebSocket payload shape
+
+```js
+{
+  studentId: string,
+  activeHolds: number,        // integer count of active holds
+  isFullyCleared: boolean,
+  status: 'FULLY_CLEARED' | 'CLEARANCE_HOLDS_DETECTED',
+  message: string             // human-readable status message
+}
 ```
 
 ---
 
 ## Correctness Properties
 
-*A property is a characteristic or behavior that should hold true across all valid executions of a system-essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
+*A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
 
-Property 1: Initiation creates one approval per active department
-*For any* student and any set of active ClearanceDepartments, calling `initiateRequest` should result in exactly one ClearanceApproval record per active department linked to the new ClearanceRequest.
-**Validates: Requirements 1.1**
-
-Property 2: No duplicate active requests per requestType
-*For any* student who already has an active (PENDING or PARTIALLY_CLEARED) ClearanceRequest of a given requestType, calling `initiateRequest` with the same requestType should return HTTP 409 and leave the database unchanged.
+Property 1: Default cleared — no holds means fully cleared
+*For any* student with zero active holds, the ClearanceStatus returned by `getStudentHolds` should be FULLY_CLEARED and `isFullyCleared` should be true.
 **Validates: Requirements 1.2**
 
-Property 3: 24-hour cooldown after rejection
-*For any* student whose most recent ClearanceRequest of a given requestType was REJECTED within the last 24 hours, calling `initiateRequest` with the same requestType should return HTTP 429.
+Property 2: Hold detection — active hold triggers CLEARANCE_HOLDS_DETECTED
+*For any* student who has at least one active hold, the ClearanceStatus returned by `getStudentHolds` should be CLEARANCE_HOLDS_DETECTED and `isFullyCleared` should be false.
 **Validates: Requirements 1.3**
 
-Property 4: Laptop block propagation
-*For any* student who owns at least one laptop with `securityStatus` LOST or STOLEN, calling `initiateRequest` should produce a ClearanceRequest with `blocked = true` and a non-null `blockedByLaptopId`.
-**Validates: Requirements 1.4**
+Property 3: Place then remove hold is a round trip
+*For any* student, placing a hold and then immediately removing it should result in the student being fully cleared (same status as before the hold was placed), assuming no other holds existed.
+**Validates: Requirements 1.4, 4.2**
 
-Property 5: Approval status transition to CLEARED
-*For any* ClearanceRequest where every ClearanceApproval has status APPROVED or SKIPPED after an approve action, the ClearanceRequest status should be CLEARED.
-**Validates: Requirements 4.2**
+Property 4: Place hold requires non-blank reason
+*For any* place-hold request where the `reason` field is absent or composed entirely of whitespace, the system should return HTTP 400 and leave the student's hold list unchanged.
+**Validates: Requirements 3.2**
 
-Property 6: Approval status transition to PARTIALLY_CLEARED
-*For any* ClearanceRequest where at least one ClearanceApproval is APPROVED and at least one remains PENDING after an approve action, the ClearanceRequest status should be PARTIALLY_CLEARED.
-**Validates: Requirements 4.3**
+Property 5: Remove hold idempotent guard
+*For any* ClearanceHold where `isActive` is already false, calling remove hold should return HTTP 409 and leave the record unchanged.
+**Validates: Requirements 4.6**
 
-Property 7: Rejection requires non-blank comment
-*For any* rejection request where the `comment` field is absent or composed entirely of whitespace, the system should return HTTP 400 and leave the ClearanceApproval unchanged.
-**Validates: Requirements 5.2**
+Property 6: Hold count drives clearance status
+*For any* student, the `isFullyCleared` boolean in the API response should equal (`activeHoldsCount === 0`). This must hold for all values of `activeHoldsCount` from 0 to N.
+**Validates: Requirements 1.2, 1.3, 1.4**
 
-Property 8: Idempotent guard on already-acted approvals
-*For any* ClearanceApproval already in APPROVED or REJECTED state, calling either approve or reject should return HTTP 409 and leave the record unchanged.
-**Validates: Requirements 4.6, 5.6**
+Property 7: Active holds list ordering
+*For any* call to `getActiveHolds`, the returned list should be ordered such that CRITICAL severity holds appear before HIGH, HIGH before MEDIUM, and MEDIUM before LOW.
+**Validates: Requirements 7.3**
 
-Property 9: progressPercentage bounds
-*For any* ClearanceRequest, the computed `progressPercentage` should be an integer in the range [0, 100] inclusive.
-**Validates: Requirements 2.1**
-
-Property 10: Reset restores rejected approvals to PENDING
-*For any* ClearanceRequest in REJECTED status, calling `resetRequest` should set all REJECTED ClearanceApproval records back to PENDING and update the request status to PENDING or PARTIALLY_CLEARED (never REJECTED).
-**Validates: Requirements 6.1**
+Property 8: WebSocket payload completeness
+*For any* hold placement or removal event, the emitted WebSocket payload should contain all required fields: `studentId`, `activeHolds`, `isFullyCleared`, `status`, and `message`.
+**Validates: Requirements 9.3**
 
 ---
 
 ## Error Handling
 
-All controller functions follow a consistent error response shape:
+All controller functions return a consistent error shape:
 
 ```json
 { "message": "Human-readable description" }
 ```
 
-HTTP status codes used:
-- `400` — validation failure (missing/blank fields, invalid state)
+HTTP status codes:
+- `400` — validation failure (blank reason, invalid holdType/severity)
 - `401` — missing or invalid JWT (handled by `protect` middleware)
-- `403` — insufficient role or department assignment
-- `404` — resource not found
-- `409` — conflict (duplicate active request, already-acted approval)
-- `429` — cooldown period active
-- `500` — unexpected server error (logs full error server-side)
-
-Database errors are caught in the `catch` block; unique constraint violations (`err.code === '23505'`) are mapped to 409 where appropriate.
+- `403` — insufficient role or not assigned to the department
+- `404` — student, hold, or department not found
+- `409` — hold already resolved (idempotent guard)
+- `500` — unexpected server error (logged server-side)
 
 ---
 
@@ -191,31 +172,29 @@ Database errors are caught in the `catch` block; unique constraint violations (`
 
 ### Property-Based Testing
 
-Library: **fast-check** (`npm install --save-dev fast-check`)
+Library: **fast-check** (already in `backend/package.json` as `fast-check`)
 
-Each property-based test runs a minimum of 100 iterations. Tests are tagged with the property they implement using the format:
+Each property-based test:
+- Runs a minimum of 100 iterations
+- Is tagged with the comment: `// Feature: clearance-management, Property N: <property text>`
+- Lives in `backend/src/tests/clearance.property.test.js`
 
-```
-// Feature: clearance-management, Property N: <property text>
-```
-
-Each correctness property from the design document maps to exactly one property-based test in `backend/src/tests/clearance.property.test.js`.
-
-Generators will produce:
-- Arbitrary student user objects with valid UUIDs
-- Arbitrary sets of active ClearanceDepartments (1–6 departments)
-- Arbitrary ClearanceApproval status combinations
-- Arbitrary comment strings including whitespace-only strings
+Generators:
+- Arbitrary student IDs (strings matching the AASTU format)
+- Arbitrary hold type values from the enum set
+- Arbitrary severity values from the enum set
+- Arbitrary reason strings including whitespace-only strings
+- Arbitrary `activeHoldsCount` values in the range [0, 20]
 
 ### Unit Tests
 
-Unit tests live in `backend/src/tests/clearance.unit.test.js` and cover:
-- Specific HTTP status codes for each error path
-- The `progressPercentage` computation helper
-- The cooldown time calculation helper
-- Notification record creation on approve/reject
+Unit tests live in `backend/src/tests/clearance.property.test.js` alongside property tests, and cover:
+- HTTP 400 for blank reason
+- HTTP 409 for already-resolved hold
+- HTTP 403 for officer not assigned to department
+- HTTP 404 for unknown student / hold / department
+- Correct `isFullyCleared` derivation from `activeHoldsCount`
 
-### Integration Points
+### Dual Testing Rationale
 
-- The `protect` middleware is tested by existing `auth.property.test.js`; clearance tests assume a valid decoded JWT is present on `req.user`
-- Database state is set up and torn down per test using `BEGIN`/`ROLLBACK` transactions to keep tests isolated
+Unit tests lock down specific error paths with exact inputs. Property tests verify that the clearance status invariant (`isFullyCleared === (activeHoldsCount === 0)`) holds across all counts, not just the ones we thought to test by hand. Together they give high confidence in the correctness of the status engine.

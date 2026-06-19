@@ -169,56 +169,26 @@ export function aggregateRejectionReasons(approvals) {
 }
 
 export async function buildStudentDashboard(studentId) {
-  const requestRes = await pool.query(
-    `SELECT
-       cr.id,
-       cr."studentId",
-       cr."requestedById",
-       cr."requestedAt",
-       cr.status,
-       cr.blocked,
-       cr."blockedByLaptopId",
-       cr."blockedReason",
-       cr."academicYear",
-       cr.semester,
-       cr."requestType",
-       COUNT(ca.id) FILTER (WHERE ca.status IN ('APPROVED', 'SKIPPED'))::int AS "clearedCount",
-       COUNT(ca.id)::int AS "totalCount",
-       ROUND(
-         100.0 * COUNT(ca.id) FILTER (WHERE ca.status IN ('APPROVED', 'SKIPPED'))
-         / NULLIF(COUNT(ca.id), 0)
-       )::int AS "progressPercentage"
-     FROM clearance_requests cr
-     LEFT JOIN clearance_approvals ca ON ca."requestId" = cr.id
-     WHERE cr."studentId" = $1
-       AND cr.status IN ('PENDING', 'PARTIALLY_CLEARED', 'BLOCKED', 'REJECTED')
-     GROUP BY cr.id
-     ORDER BY cr."requestedAt" DESC
-     LIMIT 1`,
-    [studentId]
-  )
-
-  if (!requestRes.rows.length) {
-    return null
-  }
-
-  const request = requestRes.rows[0]
-
-  const [approvalsRes, departmentsRes, historyRes] = await Promise.all([
+  // Exception-Based Model: Status is determined by active holds
+  const [holdsRes, departmentsRes, studentRes, historyRes] = await Promise.all([
     pool.query(
-      `SELECT ${APPROVAL_SELECT}
-       FROM clearance_approvals ca
-       JOIN clearance_departments cd ON cd.id = ca."departmentId"
-       LEFT JOIN "User" u ON u.id = ca."approverId"
-       WHERE ca."requestId" = $1
-       ORDER BY cd."orderIndex" ASC`,
-      [request.id]
+      `SELECT h.*, cd.name AS "departmentName", cd.code AS "departmentCode", u.name AS "officerName"
+       FROM clearance_holds h
+       JOIN clearance_departments cd ON cd.id = h."departmentId"
+       JOIN "User" u ON u.id = h."placedById"
+       WHERE h."studentId" = $1 AND h."isActive" = true
+       ORDER BY h."createdAt" DESC`,
+      [studentId]
     ),
     pool.query(
       `SELECT id, code, name, "orderIndex"
        FROM clearance_departments
        WHERE "isActive" = true
        ORDER BY "orderIndex" ASC`
+    ),
+    pool.query(
+      `SELECT id, name, photo, department FROM "Student" WHERE id = $1`,
+      [studentId]
     ),
     pool.query(
       `SELECT id, "studentId", "requestedAt", status, "academicYear", semester, "requestType"
@@ -230,17 +200,73 @@ export async function buildStudentDashboard(studentId) {
     ),
   ])
 
-  const enrichedApprovals = approvalsRes.rows.map(enrichApprovalForDashboard)
-  const departments = buildDepartmentDashboard(departmentsRes.rows, approvalsRes.rows)
-  const aggregatedRejections = aggregateRejectionReasons(approvalsRes.rows)
+  const activeHolds = holdsRes.rows
+  const departments = departmentsRes.rows
+  const student = studentRes.rows[0]
+
+  if (!student) return null
+
+  // Map holds to departments
+  const holdsByDeptCode = {}
+  activeHolds.forEach(h => {
+    if (!holdsByDeptCode[h.departmentCode]) holdsByDeptCode[h.departmentCode] = []
+    holdsByDeptCode[h.departmentCode].push(h)
+  })
+
+  // Build the department-wise status (Default: APPROVED)
+  const departmentStatus = departments.map(dept => {
+    const deptHolds = holdsByDeptCode[dept.code] || []
+    const hasHold = deptHolds.length > 0
+    const pendingApproval = deptHolds.some((h) => h.resolutionStatus === 'PENDING_APPROVAL')
+
+    let status = 'APPROVED'
+    if (pendingApproval) status = 'RESOLVED_WAITING'
+    else if (hasHold) status = 'HOLD'
+
+    return {
+      departmentId: dept.id,
+      departmentCode: dept.code,
+      departmentName: dept.name,
+      orderIndex: dept.orderIndex,
+      status,
+      holds: deptHolds,
+      comment: hasHold ? deptHolds[0].reason : null,
+      actedAt: hasHold ? deptHolds[0].createdAt : null,
+    }
+  })
+
+  const isFullyCleared = activeHolds.length === 0
+  const hasPendingApproval = activeHolds.some((h) => h.resolutionStatus === 'PENDING_APPROVAL')
+  
+  // Calculate progress percentage (not really applicable in exception model, but kept for UI)
+  const clearedCount = departments.length - Object.keys(holdsByDeptCode).length
+  const progressPercentage = Math.floor((clearedCount / departments.length) * 100)
 
   return {
     request: {
-      ...request,
-      approvals: enrichedApprovals,
+      studentId,
+      studentName: student.name,
+      photo: student.photo,
+      department: student.department,
+      status: isFullyCleared ? 'FULLY_CLEARED' : 'CLEARANCE_HOLDS_DETECTED',
+      message: isFullyCleared
+        ? 'Student has no pending obligations.'
+        : hasPendingApproval
+          ? 'Hold resolved — waiting department confirmation.'
+          : 'Student has unresolved obligations and cannot receive final clearance.',
+      isFullyCleared,
+      hasPendingApproval,
+      activeHoldsCount: activeHolds.length,
+      clearedCount,
+      totalCount: departments.length,
+      progressPercentage,
+      academicYear: '2025/2026', // Fallback
+      semester: '2',
+      requestType: 'GRADUATION',
+      approvals: departmentStatus, // Reuse this for the UI
     },
-    departments,
-    aggregatedRejections,
+    departments: departmentStatus,
+    activeHolds,
     history: historyRes.rows,
   }
 }

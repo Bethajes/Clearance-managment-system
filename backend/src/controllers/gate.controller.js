@@ -46,16 +46,14 @@ export const getLogs = async (req, res) => {
     const result = await pool.query(
       `SELECT gl.id, gl."scanType" as scan_type, gl."scannedAt" as scanned_at,
               gl."action" as action,
-              -- Laptop fields (null for guest rows)
               l."serialNumber" as serial_number, l.brand,
+              l."verificationStatus" as verification_status,
               owner."name" as owner_name,
-              -- Guest fields (null for laptop rows)
+              owner."studentId" as student_id,
               gp."guestName" as guest_name,
               gp."deviceBrand" as guest_brand,
               gp."serialNumber" as guest_serial,
-              -- Guard name
               guard."name" as scanned_by_name,
-              -- Type indicator
               CASE WHEN gl."guestPassId" IS NOT NULL THEN 'guest' ELSE 'laptop' END as type
        FROM "GateLog" gl
        LEFT JOIN "Laptop" l ON gl."laptopId" = l."id"
@@ -71,6 +69,81 @@ export const getLogs = async (req, res) => {
   }
 }
 
+const LAPTOP_LOOKUP_SELECT = `
+  SELECT l.id, l."serialNumber" as serial_number, l.brand, l.model,
+         l."qrCode" as qr_code, l."isInCampus" as is_in_campus,
+         l."photoUrl" as photo_url,
+         l."verificationStatus" as verification_status,
+         l."verifiedAt" as verified_at,
+         l."verifiedById" as verified_by_id,
+         vb."name" as verified_by_name,
+         owner."name" as owner_name,
+         owner."email" as owner_email,
+         owner."studentId" as student_id,
+         student."name" as student_full_name,
+         student."photo" as student_photo_url,
+         student.department as department,
+         student.email as student_email,
+         (SELECT MAX(gl."scannedAt") FROM "GateLog" gl
+          WHERE gl."laptopId" = l.id AND gl.action = 'ENTRY') as last_entry_at,
+         (SELECT MAX(gl."scannedAt") FROM "GateLog" gl
+          WHERE gl."laptopId" = l.id AND gl.action = 'EXIT') as last_exit_at
+  FROM "Laptop" l
+  JOIN "User" owner ON l."ownerId" = owner."id"
+  LEFT JOIN "Student" student ON owner."studentId" = student."id"
+  LEFT JOIN "User" vb ON l."verifiedById" = vb."id"
+`
+
+async function fetchActiveHoldsForStudent(studentId) {
+  if (!studentId) return []
+  const holdsRes = await pool.query(
+    `SELECT h.reason, h.severity, h."holdType", h."resolutionStatus",
+            cd.name AS "officeName", cd.code AS "departmentCode"
+     FROM clearance_holds h
+     JOIN clearance_departments cd ON cd.id = h."departmentId"
+     WHERE h."studentId" = $1 AND h."isActive" = true`,
+    [studentId]
+  )
+  return holdsRes.rows
+}
+
+async function buildClearanceStatus(studentId) {
+  const activeHolds = await fetchActiveHoldsForStudent(studentId)
+  const activeHoldsCount = activeHolds.length
+  const isFullyCleared = activeHoldsCount === 0
+  const hasCriticalHold = activeHolds.some((h) => h.severity === 'CRITICAL')
+  const hasPendingApproval = activeHolds.some((h) => h.resolutionStatus === 'PENDING_APPROVAL')
+
+  return {
+    isFullyCleared,
+    activeHoldsCount,
+    hasCriticalHold,
+    hasPendingApproval,
+    status: isFullyCleared ? 'FULLY_CLEARED' : 'CLEARANCE_HOLDS_DETECTED',
+    message: isFullyCleared
+      ? 'Student has no pending obligations.'
+      : hasPendingApproval
+        ? 'Hold resolved — waiting department confirmation.'
+        : 'Student has unresolved obligations and cannot receive final clearance.',
+    recommendation: isFullyCleared
+      ? 'APPROVE_EXIT'
+      : hasPendingApproval
+        ? 'RESOLVED_PENDING_CONFIRMATION'
+        : hasCriticalHold
+          ? 'DENY_EXIT'
+          : 'REVIEW_REQUIRED',
+    holds: activeHolds.map((h) => ({
+      office: h.officeName,
+      departmentName: h.officeName,
+      departmentCode: h.departmentCode,
+      holdType: h.holdType,
+      reason: h.reason,
+      severity: h.severity,
+      resolutionStatus: h.resolutionStatus,
+    })),
+  }
+}
+
 // ---------------------------------------------------------------------------
 // New handlers
 // ---------------------------------------------------------------------------
@@ -81,10 +154,10 @@ export const getLogs = async (req, res) => {
  * Extended to also search GuestPass table (guest-registration req 2.1)
  */
 export const lookupLaptop = async (req, res) => {
-  const { code, studentId, guestName } = req.query
+  const { code, studentId, guestName, serialNumber } = req.query
 
-  if (!code && !studentId && !guestName) {
-    return res.status(400).json({ message: 'Provide code, studentId, or guestName query parameter' })
+  if (!code && !studentId && !guestName && !serialNumber) {
+    return res.status(400).json({ message: 'Provide code, studentId, serialNumber, or guestName query parameter' })
   }
 
   try {
@@ -131,45 +204,15 @@ export const lookupLaptop = async (req, res) => {
     let result
 
     if (code) {
+      result = await pool.query(`${LAPTOP_LOOKUP_SELECT} WHERE l."qrCode" = $1`, [code])
+    } else if (serialNumber) {
       result = await pool.query(
-        `SELECT l.id, l."serialNumber" as serial_number, l.brand, l.model,
-                l."qrCode" as qr_code, l."isInCampus" as is_in_campus,
-                l."photoUrl" as photo_url,
-                l."verificationStatus" as verification_status,
-                l."verifiedAt" as verified_at,
-                l."verifiedById" as verified_by_id,
-                vb."name" as verified_by_name,
-                owner."name" as owner_name,
-                owner."email" as owner_email,
-                owner."studentId" as student_id,
-                student."name" as student_full_name,
-                student."photo" as student_photo_url
-         FROM "Laptop" l
-         JOIN "User" owner ON l."ownerId" = owner."id"
-         LEFT JOIN "Student" student ON owner."studentId" = student."id"
-         LEFT JOIN "User" vb ON l."verifiedById" = vb."id"
-         WHERE l."qrCode" = $1`,
-        [code]
+        `${LAPTOP_LOOKUP_SELECT} WHERE LOWER(l."serialNumber") = LOWER($1)`,
+        [serialNumber.trim()]
       )
     } else {
       result = await pool.query(
-        `SELECT l.id, l."serialNumber" as serial_number, l.brand, l.model,
-                l."qrCode" as qr_code, l."isInCampus" as is_in_campus,
-                l."photoUrl" as photo_url,
-                l."verificationStatus" as verification_status,
-                l."verifiedAt" as verified_at,
-                l."verifiedById" as verified_by_id,
-                vb."name" as verified_by_name,
-                owner."name" as owner_name,
-                owner."email" as owner_email,
-                owner."studentId" as student_id,
-                student."name" as student_full_name,
-                student."photo" as student_photo_url
-         FROM "Laptop" l
-         JOIN "User" owner ON l."ownerId" = owner."id"
-         LEFT JOIN "Student" student ON owner."studentId" = student."id"
-         LEFT JOIN "User" vb ON l."verifiedById" = vb."id"
-         WHERE owner."studentId" = $1`,
+        `${LAPTOP_LOOKUP_SELECT} WHERE owner."studentId" = $1`,
         [studentId]
       )
     }
@@ -178,7 +221,14 @@ export const lookupLaptop = async (req, res) => {
       return res.status(404).json({ message: 'No laptop found' })
     }
 
-    res.json({ ...result.rows[0], type: 'laptop' })
+    const laptop = result.rows[0]
+    const clearanceStatus = await buildClearanceStatus(laptop.student_id)
+
+    res.json({
+      ...laptop,
+      type: 'laptop',
+      clearanceStatus,
+    })
   } catch (err) {
     console.error('LOOKUP ERROR:', err)
     res.status(500).json({ message: 'Server error', error: err.message })
@@ -332,7 +382,10 @@ export const logExit = async (req, res) => {
 
   try {
     const laptopResult = await pool.query(
-      `SELECT id, "verificationStatus", "isInCampus" FROM "Laptop" WHERE id = $1`,
+      `SELECT l.id, l."verificationStatus", l."isInCampus", owner."studentId" as student_id
+       FROM "Laptop" l
+       JOIN "User" owner ON l."ownerId" = owner."id"
+       WHERE l.id = $1`,
       [laptopId]
     )
     const laptop = laptopResult.rows[0]
@@ -347,6 +400,14 @@ export const logExit = async (req, res) => {
     }
     if (!laptop.isInCampus) {
       return res.status(400).json({ message: 'Laptop is not inside campus' })
+    }
+
+    const clearanceStatus = await buildClearanceStatus(laptop.student_id)
+    if (!clearanceStatus.isFullyCleared) {
+      return res.status(403).json({
+        message: 'Exit denied: student has active clearance holds',
+        clearanceStatus,
+      })
     }
 
     await pool.query(
@@ -368,8 +429,42 @@ export const logExit = async (req, res) => {
 }
 
 /**
+ * GET /api/gate/stats/today
+ * Dashboard summary metrics for guard SOC.
+ */
+export const getTodayStats = async (req, res) => {
+  try {
+    const statsRes = await pool.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM "GateLog"
+          WHERE action = 'EXIT'
+            AND "scannedAt" >= date_trunc('day', NOW())) AS cleared_exits_today,
+         (SELECT COUNT(*)::int FROM clearance_holds WHERE "isActive" = true) AS active_holds,
+         (SELECT COUNT(*)::int FROM "Laptop"
+          WHERE "verifiedAt" >= date_trunc('day', NOW())) AS laptops_verified_today,
+         (SELECT COUNT(*)::int FROM "Notification"
+          WHERE type IN ('LAPTOP_BLOCKED', 'CLEARANCE_HOLD')
+            AND "isRead" = false) AS security_alerts,
+         (SELECT COUNT(*)::int FROM "GateLog"
+          WHERE "scannedAt" >= date_trunc('day', NOW())) AS scans_today`
+    )
+    const row = statsRes.rows[0] || {}
+    res.json({
+      clearedStudentsToday: row.cleared_exits_today ?? 0,
+      activeClearanceHolds: row.active_holds ?? 0,
+      laptopsVerifiedToday: row.laptops_verified_today ?? 0,
+      securityAlerts: row.security_alerts ?? 0,
+      scansToday: row.scans_today ?? 0,
+    })
+  } catch (err) {
+    console.error('GET TODAY STATS ERROR:', err)
+    res.status(500).json({ message: 'Server error', error: err.message })
+  }
+}
+
+/**
  * GET /api/gate/notifications
- * Returns unread notifications for admins.
+ * Returns recent notifications for guard/admin dashboards.
  */
 export const getNotifications = async (req, res) => {
   try {

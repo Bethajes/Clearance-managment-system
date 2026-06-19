@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import API from '../../api/axios'
+import { buildPhotoUrl } from '../../utils/photoUrl'
 import { useAuth } from '../../context/AuthContext'
 import { useSocket } from '../../context/SocketContext'
 
@@ -45,35 +46,21 @@ const STATUS_CONFIG = {
     bg: 'bg-emerald-50', 
     border: 'border-emerald-100',
     icon: <CheckCircle2 size={16} />,
-    label: 'Approved'
+    label: 'Cleared'
   },
   HOLD: { 
-    color: 'text-amber-600', 
-    bg: 'bg-amber-50', 
-    border: 'border-amber-100',
-    icon: <Clock size={16} />,
-    label: 'On Hold'
-  },
-  REJECTED: { 
     color: 'text-rose-600', 
     bg: 'bg-rose-50', 
     border: 'border-rose-100',
-    icon: <AlertCircle size={16} />,
-    label: 'Rejected'
+    icon: <AlertTriangle size={16} />,
+    label: 'Hold Detected'
   },
   PENDING: { 
     color: 'text-slate-400', 
     bg: 'bg-slate-50', 
     border: 'border-slate-100',
     icon: <Clock size={16} />,
-    label: 'Pending'
-  },
-  SKIPPED: { 
-    color: 'text-slate-400', 
-    bg: 'bg-slate-50', 
-    border: 'border-slate-100',
-    icon: <ArrowRight size={16} />,
-    label: 'Skipped'
+    label: 'Healthy'
   }
 }
 
@@ -126,7 +113,7 @@ const ProgressRing = ({ percentage, size = 120, strokeWidth = 10 }) => {
  * Clearance Hero Section
  */
 const ClearanceHero = ({ clearance, onDownload }) => {
-  const isCleared = clearance?.status === 'CLEARED'
+  const isCleared = clearance?.isFullyCleared
   const progress = clearance?.progressPercentage || 0
   
   return (
@@ -141,16 +128,16 @@ const ClearanceHero = ({ clearance, onDownload }) => {
           <div className="flex flex-wrap items-center justify-center md:justify-start gap-3">
             <h1 className="text-3xl font-black text-slate-800 tracking-tight">Academic Clearance</h1>
             <span className={`px-4 py-1.5 rounded-full text-[11px] font-black uppercase tracking-widest border ${
-              isCleared ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-[#0033A0]/5 text-[#0033A0] border-[#0033A0]/10'
+              isCleared ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-rose-50 text-rose-600 border-rose-100'
             }`}>
-              {clearance?.status?.replace('_', ' ') || 'IN PROGRESS'}
+              {isCleared ? '🟢 FULLY CLEARED' : '🔴 CLEARANCE HOLDS DETECTED'}
             </span>
           </div>
           
           <p className="text-slate-500 max-w-xl text-lg font-medium leading-relaxed">
             {isCleared 
-              ? "Congratulations! You have successfully completed the graduation clearance process from all university departments." 
-              : `You have completed ${clearance?.clearedCount || 0} of ${clearance?.totalCount || 0} required office clearances. Complete the remaining tasks to finalize your graduation.`}
+              ? "Student has no pending obligations." 
+              : "Student has unresolved obligations and cannot receive final clearance."}
           </p>
           
           <div className="flex flex-wrap items-center justify-center md:justify-start gap-4 pt-2">
@@ -195,15 +182,11 @@ const ClearanceWorkflow = ({ approvals }) => {
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2">
             <div className="w-2.5 h-2.5 bg-emerald-500 rounded-full"></div>
-            <span className="text-[10px] font-bold text-slate-500 uppercase">Approved</span>
+            <span className="text-[10px] font-bold text-slate-500 uppercase">Cleared</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-2.5 h-2.5 bg-amber-500 rounded-full"></div>
-            <span className="text-[10px] font-bold text-slate-500 uppercase">On Hold</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-2.5 h-2.5 bg-slate-200 rounded-full"></div>
-            <span className="text-[10px] font-bold text-slate-500 uppercase">Pending</span>
+            <div className="w-2.5 h-2.5 bg-rose-500 rounded-full"></div>
+            <span className="text-[10px] font-bold text-slate-500 uppercase">Hold Detected</span>
           </div>
         </div>
       </div>
@@ -215,13 +198,14 @@ const ClearanceWorkflow = ({ approvals }) => {
             initial={{ width: 0 }}
             animate={{ width: '100%' }}
             transition={{ duration: 2, ease: "easeInOut" }}
-            className="h-full bg-gradient-to-r from-[#0033A0] via-emerald-500 to-slate-200 opacity-20"
+            className="h-full bg-emerald-500/20"
           />
         </div>
         
         {approvals.map((approval, index) => {
+          const isCleared = approval.status === 'APPROVED'
+          const isHold = approval.status === 'HOLD'
           const config = STATUS_CONFIG[approval.status] || STATUS_CONFIG.PENDING
-          const isLast = index === approvals.length - 1
           const name = approval.departmentName || approval.department_code || ''
 
           return (
@@ -229,23 +213,23 @@ const ClearanceWorkflow = ({ approvals }) => {
               <motion.div 
                 whileHover={{ scale: 1.1 }}
                 className={`w-12 h-12 rounded-2xl flex items-center justify-center border-2 shadow-sm transition-all duration-500 ${
-                  approval.status === 'APPROVED' 
+                  isCleared 
                     ? 'bg-emerald-500 border-emerald-500 text-white' 
-                    : approval.status === 'HOLD'
-                    ? 'bg-amber-500 border-amber-500 text-white'
+                    : isHold
+                    ? 'bg-rose-500 border-rose-500 text-white'
                     : 'bg-white border-slate-200 text-slate-300'
                 }`}
               >
-                {approval.status === 'APPROVED' ? <CheckCircle2 size={24} /> : DEPT_ICONS[approval.department_code] || <Building2 size={24} />}
+                {isCleared ? <CheckCircle2 size={24} /> : <AlertTriangle size={24} />}
               </motion.div>
               <div className="text-center">
                 <p className={`text-[10px] font-black uppercase tracking-widest leading-tight mb-1 ${
-                  approval.status === 'APPROVED' ? 'text-emerald-600' : 'text-slate-600'
+                  isCleared ? 'text-emerald-600' : 'text-rose-600'
                 }`}>
                   {name}
                 </p>
                 <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${config.bg} ${config.color} border ${config.border}`}>
-                  {config.label}
+                  {isCleared ? '🟢 CLEARED' : '🔴 HOLD'}
                 </span>
               </div>
             </div>
@@ -263,6 +247,7 @@ const OfficeCard = ({ approval }) => {
   const config = STATUS_CONFIG[approval.status] || STATUS_CONFIG.PENDING
   const code = approval.department_code
   const name = approval.departmentName || approval.department_name || code
+  const isHold = approval.status === 'HOLD'
   
   return (
     <motion.div 
@@ -274,7 +259,7 @@ const OfficeCard = ({ approval }) => {
       <div className="flex items-start justify-between mb-6">
         <div className="flex items-center gap-4">
           <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-2xl shadow-sm transition-all duration-500 group-hover:scale-110 ${
-            approval.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-50 text-slate-400'
+            approval.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'
           }`}>
             {DEPT_ICONS[code] || <Building2 size={28} />}
           </div>
@@ -295,40 +280,33 @@ const OfficeCard = ({ approval }) => {
       </div>
 
       <div className="space-y-4">
-        <div className="bg-slate-50/50 rounded-2xl p-4 border border-slate-50">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-tighter">Office Representative</span>
-            <span className="text-[10px] font-bold text-slate-600">{approval.actedAt ? new Date(approval.actedAt).toLocaleDateString() : 'N/A'}</span>
+        {isHold ? (
+          <div className="space-y-3">
+            {(approval.holds || []).map(hold => (
+              <div key={hold.id} className="p-4 rounded-2xl bg-rose-50 border border-rose-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black text-rose-600 uppercase tracking-widest">{hold.holdType.replace(/_/g, ' ')}</span>
+                  <span className="text-[10px] font-bold text-rose-400">{new Date(hold.createdAt).toLocaleDateString()}</span>
+                </div>
+                <p className="text-xs font-medium text-slate-700 leading-relaxed">"{hold.reason}"</p>
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-black uppercase tracking-widest">
+                    {hold.severity} SEVERITY
+                  </span>
+                </div>
+              </div>
+            ))}
           </div>
-          <p className="text-xs font-bold text-slate-700">{approval.approver_name || 'University Officer'}</p>
-        </div>
-
-        {approval.comment && (
-          <div className={`p-4 rounded-2xl border ${config.bg} ${config.border}`}>
-            <div className="flex items-start gap-2">
-              <Info size={14} className={config.color} />
-              <p className="text-[11px] font-medium leading-relaxed text-slate-600 italic">"{approval.comment}"</p>
-            </div>
-          </div>
-        )}
-
-        {approval.status === 'HOLD' && (
-          <div className="pt-2">
-            <button className="w-full flex items-center justify-center gap-2 py-3 bg-amber-500 text-white rounded-xl text-[11px] font-black uppercase tracking-widest shadow-lg shadow-amber-500/20 hover:bg-amber-600 transition-all">
-              RESOLVE ISSUE <ArrowRight size={14} />
-            </button>
+        ) : (
+          <div className="bg-slate-50/50 rounded-2xl p-4 border border-slate-50">
+            <p className="text-[11px] font-medium leading-relaxed text-slate-500">
+              No pending obligations for this office. Everything is healthy.
+            </p>
           </div>
         )}
       </div>
       
       <div className="mt-6 pt-6 border-t border-slate-50 flex items-center justify-between">
-        <div className="flex -space-x-2">
-          {[1, 2, 3].map(i => (
-            <div key={i} className="w-6 h-6 rounded-full border-2 border-white bg-slate-100 flex items-center justify-center">
-              <User size={10} className="text-slate-400" />
-            </div>
-          ))}
-        </div>
         <button className="text-[10px] font-black text-[#0033A0] hover:underline uppercase tracking-widest">
           Contact Office
         </button>
@@ -341,7 +319,7 @@ const OfficeCard = ({ approval }) => {
  * Required Actions Panel
  */
 const RequiredActionsPanel = ({ approvals }) => {
-  const actions = approvals.filter(a => a.status === 'HOLD' || a.status === 'REJECTED')
+  const actions = approvals.filter(a => a.status === 'HOLD')
   
   if (actions.length === 0) return null
 
@@ -352,37 +330,38 @@ const RequiredActionsPanel = ({ approvals }) => {
           <AlertTriangle size={24} />
           <div>
             <h3 className="font-black text-sm uppercase tracking-widest">Action Required</h3>
-            <p className="text-xs opacity-80 font-bold">{actions.length} unresolved issues found</p>
+            <p className="text-xs opacity-80 font-bold">{actions.length} offices have placed holds</p>
           </div>
         </div>
       </div>
       
       <div className="divide-y divide-slate-50">
         {actions.map(action => (
-          <div key={action.id} className="p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:bg-slate-50 transition-colors">
+          <div key={action.departmentId} className="p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:bg-slate-50 transition-colors">
             <div className="flex items-start gap-4">
               <div className="w-12 h-12 rounded-2xl bg-white border border-slate-100 shadow-sm flex items-center justify-center text-2xl shrink-0">
-                {DEPT_ICONS[action.department_code] || <Building2 size={24} />}
+                {DEPT_ICONS[action.departmentCode] || <Building2 size={24} />}
               </div>
               <div>
-                <h4 className="font-black text-slate-800 text-sm uppercase tracking-tight mb-1">{action.departmentName || action.department_code}</h4>
-                <p className="text-xs font-medium text-slate-500 max-w-md">{action.comment || 'Please contact the office to resolve the pending issue.'}</p>
-                <div className="flex items-center gap-4 mt-3">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-600 text-[10px] font-black uppercase tracking-widest border border-rose-100">
-                    <AlertCircle size={12} /> CRITICAL
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Deadline: 14 Days</span>
+                <h4 className="font-black text-slate-800 text-sm uppercase tracking-tight mb-1">{action.departmentName}</h4>
+                <div className="space-y-2">
+                  {(action.holds || []).map(hold => (
+                    <div key={hold.id}>
+                      <p className="text-xs font-medium text-slate-500 max-w-md">{hold.reason}</p>
+                      <div className="flex items-center gap-4 mt-2">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
+                          hold.severity === 'CRITICAL' ? 'bg-rose-50 text-rose-600 border-rose-100' : 'bg-amber-50 text-amber-600 border-amber-100'
+                        }`}>
+                          <AlertCircle size={12} /> {hold.severity}
+                        </span>
+                        {hold.expectedResolutionDate && (
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Expected Resolution: {new Date(hold.expectedResolutionDate).toLocaleDateString()}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
-            </div>
-            
-            <div className="flex items-center gap-3">
-              <button className="px-5 py-2.5 rounded-xl text-[11px] font-black text-slate-600 border border-slate-200 hover:bg-slate-100 transition-all uppercase tracking-widest">
-                View Details
-              </button>
-              <button className="px-5 py-2.5 rounded-xl bg-[#0033A0] text-white text-[11px] font-black hover:bg-[#002080] shadow-lg shadow-[#0033A0]/20 transition-all uppercase tracking-widest">
-                Resolve Now
-              </button>
             </div>
           </div>
         ))}
@@ -450,13 +429,15 @@ const ActivityTimeline = ({ history }) => {
  * Student Profile Card (Sidebar)
  */
 const StudentProfileCard = ({ user, clearance }) => {
+  const photo = user?.photo || clearance?.photo
+
   return (
     <div className="bg-white rounded-[2rem] border border-slate-100 shadow-sm p-6 space-y-8">
       <div className="text-center space-y-4">
         <div className="relative inline-block">
           <div className="w-24 h-24 rounded-3xl bg-slate-100 border-4 border-white shadow-xl overflow-hidden mx-auto">
-            {user?.photo ? (
-              <img src={user.photo} alt={user.name} className="w-full h-full object-cover" />
+            {photo ? (
+              <img src={buildPhotoUrl(photo)} alt={user.name} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0033A0] to-[#002080] text-white text-3xl font-black">
                 {user?.name?.charAt(0)}
@@ -622,7 +603,6 @@ export default function ClearanceView() {
   const [clearance, setClearance] = useState(null)
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(true)
-  const [initiating, setInitiating] = useState(false)
   const [error, setError] = useState('')
 
   const fetchData = useCallback(async () => {
@@ -634,7 +614,7 @@ export default function ClearanceView() {
         setHistory(res.data.history ?? [])
       }
     } catch (err) {
-      console.error(err)
+      setError(err.response?.data?.message || 'Failed to load clearance status.')
     } finally {
       setLoading(false)
     }
@@ -649,28 +629,19 @@ export default function ClearanceView() {
 
     socket.emit('clearance:subscribe', { studentId: user.studentId })
 
+    socket.on('clearance-update', (data) => {
+      if (data.studentId === user.studentId) fetchData()
+    })
     socket.on('verification:status-changed', () => fetchData())
     socket.on('verification:completed', () => fetchData())
 
     return () => {
       socket.emit('clearance:unsubscribe', { studentId: user.studentId })
+      socket.off('clearance-update')
       socket.off('verification:status-changed')
       socket.off('verification:completed')
     }
   }, [socket, user?.studentId, fetchData])
-
-  const handleInitiate = async () => {
-    try {
-      setInitiating(true)
-      setError('')
-      await API.post('/clearance/initiate')
-      fetchData()
-    } catch (err) {
-      setError(err.response?.data?.message || 'Failed to initiate clearance.')
-    } finally {
-      setInitiating(false)
-    }
-  }
 
   const handleDownloadCertificate = async () => {
     if (!clearance?.id) return
@@ -708,38 +679,16 @@ export default function ClearanceView() {
     )
   }
 
-  if (!clearance) {
+  if (error && !clearance) {
     return (
-      <div className="min-h-[70vh] flex flex-col items-center justify-center p-8">
-        <div className="w-32 h-32 bg-[#0033A0]/5 rounded-[2.5rem] flex items-center justify-center mb-8 relative">
-          <div className="absolute inset-0 bg-[#0033A0]/10 rounded-[2.5rem] animate-ping opacity-20"></div>
-          <GraduationCap className="text-[#0033A0]" size={60} />
-        </div>
-        <h2 className="text-3xl font-black text-slate-800 mb-4 text-center">Start Your Clearance Journey</h2>
-        <p className="text-slate-500 text-lg font-medium max-w-md mx-auto mb-10 text-center leading-relaxed">
-          You haven't initiated your graduation clearance process yet. Start now to track approvals from all university departments.
-        </p>
-        
-        {error && (
-          <div className="mb-8 p-4 bg-rose-50 border border-rose-100 rounded-2xl text-rose-600 text-sm font-bold flex items-center gap-3">
-            <AlertCircle size={18} /> {error}
-          </div>
-        )}
-
-        <button 
-          onClick={handleInitiate}
-          disabled={initiating}
-          className="group relative flex items-center gap-4 px-10 py-5 bg-[#0033A0] text-white rounded-[1.5rem] font-black shadow-2xl shadow-blue-900/30 hover:bg-[#002080] hover:-translate-y-1 transition-all uppercase tracking-widest overflow-hidden"
-        >
-          <div className="absolute inset-0 bg-white/10 translate-x-full group-hover:translate-x-0 transition-transform duration-500"></div>
-          {initiating ? 'Initializing Workflow...' : 'Initiate Clearance Request'}
-          <ChevronRight size={20} className="group-hover:translate-x-1 transition-transform" />
-        </button>
+      <div className="min-h-[50vh] flex flex-col items-center justify-center p-8">
+        <AlertCircle className="text-rose-500 mb-4" size={48} />
+        <p className="text-slate-600 font-semibold">{error}</p>
       </div>
     )
   }
 
-  const isCleared = clearance.status === 'CLEARED'
+  const isCleared = clearance?.isFullyCleared ?? clearance?.status === 'FULLY_CLEARED'
 
   return (
     <div className="space-y-8 pb-20 max-w-[1600px] mx-auto">
@@ -793,7 +742,7 @@ export default function ClearanceView() {
             
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {(clearance?.approvals || []).map(approval => (
-                <OfficeCard key={approval.id} approval={approval} />
+                <OfficeCard key={approval.departmentId || approval.departmentCode} approval={approval} />
               ))}
             </div>
           </div>

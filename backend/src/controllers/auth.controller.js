@@ -111,7 +111,7 @@ export const login = async (req, res) => {
 
     // Search for user by username, email, or student ID (case-insensitive)
     const userResult = await pool.query(
-      `SELECT u.*, s."isActivated" AS "isActivated"
+      `SELECT u.*, s."isActivated" AS "isActivated", s."photo" AS "studentPhoto", s."department" AS "studentDepartment"
        FROM "User" u
        LEFT JOIN "Student" s ON u."studentId" = s."id"
        WHERE LOWER(u.username) = LOWER($1) 
@@ -167,7 +167,9 @@ export const login = async (req, res) => {
         name: user.name, 
         role: user.role, 
         email: user.email, 
-        studentId: user.studentId || null 
+        studentId: user.studentId || null,
+        photo: user.studentPhoto || null,
+        department: user.studentDepartment || null,
       } 
     })
   } catch (err) {
