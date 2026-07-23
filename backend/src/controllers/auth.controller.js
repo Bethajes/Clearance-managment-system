@@ -544,3 +544,4 @@ export const resetPassword = async (req, res) => {
     res.status(500).json({ message: 'Server error', error: err.message })
   }
 }
+// make sure you study hard and understand the code above, it is important for your backend development skills.
